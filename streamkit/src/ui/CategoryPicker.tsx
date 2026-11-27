@@ -12,6 +12,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import { Check, X } from 'lucide-react';
 import { useBackHandler } from '../core/backStack.ts';
+import { useDialogFocus } from './useDialogFocus.ts';
 
 export interface CategoryItem {
   key: string;
@@ -39,11 +40,13 @@ interface CategoryPickerProps {
 
 export const CategoryPicker: React.FC<CategoryPickerProps> = ({ open, sections, selectedKey, onSelect, onClose, header, presentation = 'fullscreen', title }) => {
   useBackHandler(open, onClose);
+  const dialogRef = useDialogFocus<HTMLDivElement>(open);
   if (!open) return null;
 
   if (presentation === 'card') {
     return createPortal(
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={title ?? 'Choose'}
@@ -87,7 +90,7 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({ open, sections, 
               onClick={onClose}
               aria-label="Close"
               className="interactive glass-pill"
-              style={{ width: '34px', height: '34px', borderRadius: '50%', border: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-primary)' }}
+              style={{ width: '44px', height: '44px', borderRadius: '50%', border: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-primary)' }}
             >
               <X size={18} />
             </button>
@@ -142,6 +145,7 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({ open, sections, 
   // which would otherwise keep this overlay underneath the dock.
   return createPortal(
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label="Categories"
@@ -180,6 +184,7 @@ export const CategoryPicker: React.FC<CategoryPickerProps> = ({ open, sections, 
                     fontSize: active ? '22px' : '18px',
                     fontWeight: active ? 800 : 500,
                     cursor: 'pointer',
+                    minHeight: '44px',
                     padding: '6px 16px',
                     borderRadius: 'var(--radius-pill)',
                     backgroundColor: active ? 'var(--picker-active-bg, rgba(255,255,255,0.08))' : 'transparent',

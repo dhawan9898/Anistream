@@ -417,3 +417,21 @@ input:focus-visible {
 }
 
 .fade-img.loaded { opacity: 1; }
+
+/* Reduce Motion (Android: Settings > Accessibility > Remove animations): slides, pops and
+   shimmers become instant; loading spinners keep turning, since they carry meaning. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .animate-spin {
+    animation-duration: 0.9s !important;
+    animation-iteration-count: infinite !important;
+  }
+}
