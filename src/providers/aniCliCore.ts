@@ -209,6 +209,22 @@ async function loadPersisted(
   }
 }
 
+// The site's pages carry <link rel="preload|modulepreload|stylesheet"> tags for its own scripts and
+// styles. Chromium (and so the Android WebView) fetches those even from a DOMParser document that is
+// never shown, so every parsed page downloaded the site's JS/CSS bundles in the background. Only
+// the markup is needed: links, scripts, styles and iframes are dropped before parsing.
+export function stripInertTags(html: string): string {
+  return html
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<style\b[\s\S]*?<\/style\s*>/gi, '')
+    .replace(/<(?:link|meta|base|iframe)\b[^>]*>/gi, '');
+}
+
+/** Parses a page of the site (or a fragment of one) without fetching anything it references. */
+export function parseHtml(html: string): Document {
+  return new DOMParser().parseFromString(stripInertTags(html), 'text/html');
+}
+
 export function decodeHtmlEntities(str: string): string {
   if (!str) return "";
   return str
@@ -250,9 +266,8 @@ export async function getTrendingAnime(): Promise<AnimeItem[]> {
 
 // Parse HTML search results matching ani-cli regex patterns
 export function parseSearchResults(html: string): AnimeItem[] {
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(html, "text/html");
-  
+  const doc = parseHtml(html);
+
   // Cut off sidebar like ani-cli does: `sed '/id="main-sidebar"/,$d'`
   const sidebar = doc.getElementById("main-sidebar");
   if (sidebar && sidebar.parentNode) {
@@ -315,14 +330,27 @@ function parseTypeBadge(el: Element): string {
   return "TV";
 }
 
+// True for the site's own host and its mirrors under the same name: the site moves between domains
+// (hianime.at now redirects to hianime.fm) and its pages then link to the new one with absolute URLs.
+export function isSiteHost(hostname: string, siteHost: string = REMOTE_HOST): boolean {
+  const name = (h: string) => h.toLowerCase().replace(/^www\./, '');
+  let site: string;
+  try { site = name(new URL(siteHost).hostname); } catch { return false; }
+  const host = name(hostname);
+  if (host === site) return true;
+  const label = (h: string) => h.split('.')[0];
+  // Same first label and a single-label suffix (hianime.at / hianime.fm), never a subdomain trick
+  // such as hianime.evil.example.
+  return host.split('.').length === 2 && site.split('.').length === 2 && label(host) === label(site);
+}
+
 // Site-relative path of a link on the streaming site ("" when not a link
 // to the site itself).
 export function sitePathOf(href: string): string {
   if (!href) return "";
   try {
     const url = new URL(href, REMOTE_HOST);
-    const host = url.hostname.replace(/^www\./, '');
-    if (host !== new URL(REMOTE_HOST).hostname && !url.pathname.startsWith('/api-hianime')) return "";
+    if (!isSiteHost(url.hostname) && !url.pathname.startsWith('/api-hianime')) return "";
     return url.pathname.replace(/^\/api-hianime/, '');
   } catch {
     return "";
@@ -339,8 +367,22 @@ export function getEpisodes(animeId: string): Promise<EpisodeItem[]> {
   return cached(cacheKey, EPISODE_LIST_TTL_MS, async () => {
     const json = await loadPersisted(cacheKey, EPISODE_LIST_TTL_MS, true,
       async () => JSON.stringify(await loadEpisodes(animeId)));
-    return JSON.parse(json) as EpisodeItem[];
+    return parseEpisodeList(json);
   });
+}
+
+// A saved episode list is read back from disk: a damaged copy must not reach the screens, which
+// call string methods on every entry.
+export function parseEpisodeList(json: string): EpisodeItem[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    throw new Error('The saved episode list is unreadable');
+  }
+  if (!Array.isArray(parsed)) throw new Error('The saved episode list is unreadable');
+  return parsed.filter((e): e is EpisodeItem =>
+    !!e && typeof e === 'object' && typeof (e as EpisodeItem).id === 'string' && typeof (e as EpisodeItem).number === 'string');
 }
 
 async function loadEpisodes(animeId: string): Promise<EpisodeItem[]> {
@@ -371,8 +413,7 @@ async function loadEpisodes(animeId: string): Promise<EpisodeItem[]> {
   const data = await res.json();
   if (!data.html) return [];
 
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(data.html, "text/html");
+  const doc = parseHtml(String(data.html));
   const epItems = doc.querySelectorAll(".ep-item");
   const episodes: EpisodeItem[] = [];
 
@@ -550,7 +591,7 @@ export function resolveFirstServer(
 // audio type, or - only when the episode has none of that type at all -
 // whatever servers exist (better than nothing; the player labels the mode).
 function pickServerHashes(serversHtml: string, mode: 'sub' | 'dub'): string[] {
-  const doc = new DOMParser().parseFromString(serversHtml, "text/html");
+  const doc = parseHtml(serversHtml);
   const hashesOf = (selector: string) => Array.from(doc.querySelectorAll(selector))
     .map(el => el.getAttribute("data-hash") || "")
     .filter(Boolean);
@@ -633,7 +674,7 @@ async function resolveEmbed(hash: string, episodeId: string, mode: 'sub' | 'dub'
     return sourceFrom(
       src,
       embedOrigin,
-      (Array.isArray(inline.subtitles) ? inline.subtitles : []).map(t => ({ ...t, file: t.src, kind: 'captions' })),
+      (Array.isArray(inline.subtitles) ? inline.subtitles : []).filter(t => !!t && typeof t === 'object').map(t => ({ ...t, file: t.src, kind: 'captions' })),
       parseSkipRange(inline.skip?.intro),
       parseSkipRange(inline.skip?.outro),
       typeof inline.sprite_vtt === 'string' ? inline.sprite_vtt : undefined

@@ -13,6 +13,7 @@
 import {
   decodeHtmlEntities,
   fetchSiteHtml,
+  parseHtml,
   parseSearchResults,
   searchAnimeLive,
   sitePathOf,
@@ -272,7 +273,7 @@ async function loadGenrePage(genre: Genre, page: number, nextPath?: string): Pro
       const html = await fetchSiteHtml(pagePath);
       const items = parseSearchResults(html);
       if (items.length > 0) {
-        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const doc = parseHtml(html);
         const next = findNextPagePath(doc, page, pagePath);
         return { items, nextPath: next, hasMore: !!next };
       }
@@ -415,7 +416,7 @@ interface ParsedDetailPage {
 }
 
 export function parseDetailPage(html: string): ParsedDetailPage {
-  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const doc = parseHtml(html);
 
   const description = (
     doc.querySelector('.film-description .text')?.textContent
