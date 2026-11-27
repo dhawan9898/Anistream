@@ -76,7 +76,8 @@ function apply(event: DownloadChangedEvent) {
 export function initDownloads(): Promise<void> {
   if (ready) return ready;
   ready = (async () => {
-    const saved = await idbGetAll<DownloadRecord>('downloads');
+    // Rows from disk: one with a missing title or episode would crash every screen listing them.
+    const saved = (await idbGetAll<DownloadRecord>('downloads')).filter(isDownloadRecord);
     records = new Map(saved.map(r => [r.id, r]));
     publish();
     if (!downloadsSupported()) return;
@@ -101,6 +102,14 @@ export function initDownloads(): Promise<void> {
     }
   })();
   return ready;
+}
+
+export function isDownloadRecord(r: unknown): r is DownloadRecord {
+  const d = r as Partial<DownloadRecord> | null;
+  return !!d && typeof d.id === 'string' && !!d.anime && typeof d.anime.id === 'string'
+    && typeof d.anime.title === 'string' && !!d.episode && typeof d.episode.id === 'string'
+    && typeof d.episode.number === 'string' && (d.mode === 'sub' || d.mode === 'dub')
+    && typeof d.state === 'string' && Array.isArray(d.subtitles ?? []);
 }
 
 // ------------------------------------------------------------------ queries
