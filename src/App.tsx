@@ -25,7 +25,8 @@ import {
 } from './providers/aniCliCore';
 import { resolveStream } from './providers/streamResolver';
 import { peekEpisodeInfo, warmEpisodeInfo } from './providers/episodeInfoService';
-import { handleLayerBack } from 'streamkit/core/backStack.ts';
+import { handleLayerBack, useBackHandler } from 'streamkit/core/backStack.ts';
+import { useDialogFocus } from 'streamkit/ui/useDialogFocus.ts';
 import {
   getUserPreferences,
   saveUserPreferences,
@@ -80,6 +81,11 @@ interface ClosingOverlay {
 }
 
 const animeKey = (depth: number, anime: AnimeItem) => `detail-${depth}-${anime.id}`;
+
+const LAST_SEEN_VERSION_KEY = 'anistream_last_seen_version';
+// localStorage can throw (blocked or full storage); the "What's new" check must not take the app down.
+const readLocal = (key: string): string | null => { try { return localStorage.getItem(key); } catch { return null; } };
+const writeLocal = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* not remembered */ } };
 const genreKey = (genre: Genre) => `genre-${genre.slug}`;
 
 export const App: React.FC = () => {
@@ -191,7 +197,7 @@ export const App: React.FC = () => {
 
   const handleSetTheme = (next: ThemeMode) => {
     setThemeState(next);
-    persistTheme(next);
+    void persistTheme(next);
   };
 
   // Warm the split screens once the app is idle (they are local files, so this
@@ -249,19 +255,21 @@ export const App: React.FC = () => {
       if (info) setAvailableUpdate(info);
     }).catch(() => {});
 
-    const lastVersion = localStorage.getItem('anistream_last_seen_version');
+    const lastVersion = readLocal(LAST_SEEN_VERSION_KEY);
     if (!lastVersion) {
-      localStorage.setItem('anistream_last_seen_version', currentVersion);
+      writeLocal(LAST_SEEN_VERSION_KEY, currentVersion);
     } else if (lastVersion !== currentVersion) {
       setShowWhatsNew(true);
-      fetchReleaseNotes(currentVersion).then(setWhatsNewNotes);
+      fetchReleaseNotes(currentVersion).then(setWhatsNewNotes).catch(() => undefined);
     }
   }, [currentVersion]);
 
   const dismissWhatsNew = () => {
-    localStorage.setItem('anistream_last_seen_version', currentVersion);
+    writeLocal(LAST_SEEN_VERSION_KEY, currentVersion);
     setShowWhatsNew(false);
   };
+  useBackHandler(showWhatsNew, dismissWhatsNew);
+  const whatsNewRef = useDialogFocus<HTMLDivElement>(showWhatsNew);
 
   const prefsRef = useRef<UserPreferences>(DEFAULT_PREFERENCES);
   const updatePrefs = useCallback((partial: Partial<UserPreferences>) => {
@@ -575,7 +583,9 @@ export const App: React.FC = () => {
     // played for a given anime doesn't race a stale/empty list into the
     // native "Episodes" button.
     // A downloaded copy plays offline, with no network round trip at all.
-    await initDownloads();
+    // Never throws today, but this runs before the try below: a rejection here used to leave the
+    // loading bar (or the native player's spinner) up for good.
+    await initDownloads().catch(err => console.warn('[App] downloads unavailable:', err));
     const found = options.fresh ? undefined : findCompletedDownload(anime.id, episode.id, mode);
     const download = found && found.mode === mode ? found : undefined;
 
@@ -777,6 +787,7 @@ export const App: React.FC = () => {
 
   // Screens underneath a covering layer (or player) stop animating/polling.
   const covered = isPlaying || nativeOpen || animeStack.length > 0 || !!selectedGenre;
+  const atHome = currentTab === 'home' && !covered;
   const dockHidden = isPlaying || animeStack.length > 0;
 
   const renderOverlays = () => {
@@ -849,63 +860,32 @@ export const App: React.FC = () => {
       overflow: 'hidden',
       position: 'relative'
     }}>
-      {/* Launch update available floating banner */}
-      {availableUpdate && showUpdateBanner && !isPlaying && !nativeOpen && (
-        <div style={{
-          position: 'absolute',
-          top: 'calc(var(--safe-top) + 10px)',
-          left: '16px',
-          right: '16px',
-          zIndex: 100,
-          background: 'rgba(20, 20, 24, 0.94)',
-          backdropFilter: 'blur(16px)',
-          WebkitBackdropFilter: 'blur(16px)',
-          border: '1px solid var(--accent-primary)',
-          borderRadius: '12px',
-          padding: '10px 14px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '12px',
-          boxShadow: '0 8px 24px rgba(0,0,0,0.6)'
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: 0 }}>
-            <DownloadCloud size={20} color="var(--accent-primary)" style={{ flexShrink: 0 }} />
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                Update available: v{availableUpdate.version}
-              </div>
-              <div style={{ fontSize: '11px', color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                Tap to view release details in Settings
-              </div>
+      {/* Update available: a slim card above the dock on Home only. It used to float over the top
+          of every screen, covering the back button and header of title, genre and search pages. */}
+      {availableUpdate && showUpdateBanner && atHome && (
+        <div className="update-banner animate-fade-in" role="status">
+          <DownloadCloud size={20} color="var(--accent-primary)" style={{ flexShrink: 0 }} aria-hidden="true" />
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-primary)' }}>
+              Update available: v{availableUpdate.version}
+            </div>
+            <div style={{ fontSize: '11px', color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              See what's new and install it from Settings
             </div>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
-            <button
-              onClick={() => { setShowUpdateBanner(false); switchTab('settings'); }}
-              className="interactive"
-              style={{
-                padding: '6px 12px',
-                borderRadius: '8px',
-                background: 'var(--accent-primary)',
-                color: '#fff',
-                border: 'none',
-                fontSize: '12px',
-                fontWeight: 700,
-                cursor: 'pointer'
-              }}
-            >
-              Update
-            </button>
-            <button
-              onClick={() => setShowUpdateBanner(false)}
-              className="interactive"
-              style={{ background: 'none', border: 'none', color: 'var(--text-muted)', padding: '4px', cursor: 'pointer' }}
-              aria-label="Dismiss banner"
-            >
-              <X size={16} />
-            </button>
-          </div>
+          <button
+            onClick={() => { setShowUpdateBanner(false); switchTab('settings'); }}
+            className="interactive update-banner-cta"
+          >
+            Update
+          </button>
+          <button
+            onClick={() => setShowUpdateBanner(false)}
+            className="interactive update-banner-close"
+            aria-label="Dismiss update notice"
+          >
+            <X size={18} />
+          </button>
         </div>
       )}
 
@@ -999,40 +979,28 @@ export const App: React.FC = () => {
 
       {/* What's new dialog once after update */}
       {showWhatsNew && (
-        <div style={{
-          position: 'fixed',
-          inset: 0,
-          zIndex: 200,
-          background: 'rgba(0,0,0,0.8)',
-          backdropFilter: 'blur(8px)',
-          WebkitBackdropFilter: 'blur(8px)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: '24px'
-        }}>
-          <div className="glass-panel animate-pop-in" style={{
-            maxWidth: '380px',
-            width: '100%',
-            borderRadius: '16px',
-            padding: '22px',
-            background: 'var(--bg-card)',
-            border: '1px solid var(--border-subtle)',
-            boxShadow: '0 12px 36px rgba(0,0,0,0.7)'
-          }}>
+        <div
+          className="whats-new-scrim"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="whats-new-title"
+          onClick={dismissWhatsNew}
+        >
+          <div ref={whatsNewRef} className="glass-panel animate-pop-in whats-new-card" onClick={e => e.stopPropagation()}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px' }}>
-              <Sparkles size={22} color="var(--accent-primary)" />
-              <h3 style={{ fontSize: '18px', fontWeight: 800, color: 'var(--text-primary)', margin: 0 }}>
+              <Sparkles size={22} color="var(--accent-primary)" aria-hidden="true" />
+              <h3 id="whats-new-title" style={{ fontSize: '18px', fontWeight: 800, color: 'var(--text-primary)', margin: 0 }}>
                 What's New in v{currentVersion}
               </h3>
             </div>
-            <p style={{ fontSize: '13px', color: 'var(--text-secondary)', lineHeight: 1.5, marginBottom: '18px', whiteSpace: 'pre-wrap', maxHeight: '45vh', overflowY: 'auto' }}>
+            <p style={{ fontSize: '13px', color: 'var(--text-secondary)', lineHeight: 1.5, marginBottom: '18px', whiteSpace: 'pre-wrap', maxHeight: '45vh', overflowY: 'auto', userSelect: 'text' }}>
                 {whatsNewNotes ?? 'This version includes fixes and improvements.'}
             </p>
             <button
               onClick={dismissWhatsNew}
+              data-autofocus
               className="interactive btn-primary"
-              style={{ width: '100%', padding: '12px', borderRadius: '10px', fontSize: '14px', fontWeight: 700 }}
+              style={{ width: '100%', minHeight: '44px', padding: '12px', borderRadius: '10px', fontSize: '14px', fontWeight: 700 }}
             >
               Got It
             </button>
