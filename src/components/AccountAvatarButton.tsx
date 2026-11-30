@@ -38,7 +38,7 @@ export const AccountAvatarButton: React.FC<{ size?: number; className?: string }
           padding: 0,
           background: status.user ? 'linear-gradient(135deg, #e50914, #b81d24)' : undefined,
           border: status.user ? '1.5px solid rgba(255,255,255,0.4)' : undefined,
-          boxShadow: status.user ? '0 2px 8px rgba(229,9,20,0.4)' : undefined,
+          boxShadow: status.user ? '0 2px 8px var(--accent-shadow)' : undefined,
           flexShrink: 0
         }}
       >
