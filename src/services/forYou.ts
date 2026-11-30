@@ -34,3 +34,24 @@ export function genreAffinity(seeds: readonly { weight: number; genres: readonly
   }
   return [...score.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([g]) => g);
 }
+
+export interface EpisodeWatermark { latest: number }
+
+/**
+ * New episodes for a show the viewer follows. The site gives no air dates, so the app remembers the
+ * newest episode it saw for each show: when the viewer had caught up with that one and the show now
+ * has more, those are new. The first sighting only records (it cannot tell "new" from "not caught
+ * up yet"). Returns how many are new and the watermark to keep.
+ */
+export function checkNewEpisodes(watchedEpisode: number, latest: number, previous: EpisodeWatermark | undefined): { newCount: number; next: EpisodeWatermark } {
+  if (!Number.isFinite(latest) || latest <= 0) return { newCount: 0, next: previous ?? { latest: 0 } };
+  const watched = Number.isFinite(watchedEpisode) ? watchedEpisode : 0;
+  if (!previous) return { newCount: 0, next: { latest } };
+  // Watched up to the newest: nothing new, and this is the new mark.
+  if (watched >= latest) return { newCount: 0, next: { latest } };
+  if (watched >= previous.latest && latest > previous.latest) {
+    // Keep the old watermark until they catch up, so the show stays in New Episodes.
+    return { newCount: latest - Math.max(watched, previous.latest), next: previous };
+  }
+  return { newCount: 0, next: { latest } };
+}

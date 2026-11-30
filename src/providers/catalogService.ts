@@ -152,6 +152,39 @@ function anilistToAnime(m: AniListMedia | null | undefined): AnimeItem | null {
   };
 }
 
+/** "Dec 2026" style start for a not-yet-aired title ('' when AniList has no date). */
+function startLabel(m: AniListMedia): string {
+  const y = m.startDate?.year;
+  if (!y) return '';
+  const mo = m.startDate?.month;
+  return mo ? new Date(y, mo - 1, 1).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }) : String(y);
+}
+
+export interface UpcomingAnime { anime: AnimeItem; starts: string }
+
+/**
+ * Coming Soon: the most anticipated titles that have not aired yet (AniList), optionally in one
+ * genre. They are not on the streaming site yet, so the app opens their quick preview, not a page.
+ */
+export async function getUpcomingAnime(genreName?: string): Promise<UpcomingAnime[]> {
+  const key = `upcoming:${genreName ?? ''}`;
+  const hit = upcomingCache.get(key);
+  if (hit) return hit;
+  const pending = anilist(`query ($genre: String) {
+    Page(page: 1, perPage: 20) {
+      media(type: ANIME, status: NOT_YET_RELEASED, sort: POPULARITY_DESC, isAdult: false, genre: $genre) { ${MEDIA_FIELDS} }
+    }
+  }`, genreName && ANILIST_GENRES.has(genreName) ? { genre: genreName } : {})
+    .then(d => (d?.Page?.media ?? []).flatMap(m => {
+      const anime = anilistToAnime(m);
+      return anime ? [{ anime, starts: startLabel(m) }] : [];
+    }));
+  upcomingCache.set(key, pending);
+  pending.then(list => { if (list.length === 0) upcomingCache.delete(key); }, () => upcomingCache.delete(key));
+  return pending;
+}
+const upcomingCache = new Map<string, Promise<UpcomingAnime[]>>();
+
 // AniList splits hianime's genres into real genres and tags.
 const ANILIST_GENRES = new Set(['Action', 'Adventure', 'Comedy', 'Drama', 'Ecchi', 'Fantasy', 'Horror',
   'Mahou Shoujo', 'Mecha', 'Music', 'Mystery', 'Psychological', 'Romance', 'Sci-Fi', 'Slice of Life',

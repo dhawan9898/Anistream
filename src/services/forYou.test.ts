@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { genreAffinity, historyEngagement, strongestSeeds } from './forYou.ts';
+import { checkNewEpisodes, genreAffinity, historyEngagement, strongestSeeds } from './forYou.ts';
 import type { WatchHistoryItem } from './historyService.ts';
 
 const NOW = 1_800_000_000_000;
@@ -28,4 +28,15 @@ test('genres rank by weighted history', () => {
     { weight: 0.2, genres: ['Comedy', 'Comedy'] }
   ], 2);
   assert.deepEqual(top, ['Action', 'Fantasy']);
+});
+
+test('new episodes need a caught-up viewer and a grown episode count', () => {
+  const first = checkNewEpisodes(12, 12, undefined);
+  assert.equal(first.newCount, 0);
+  const later = checkNewEpisodes(12, 14, first.next);
+  assert.equal(later.newCount, 2);
+  assert.deepEqual(later.next, { latest: 12 }, 'stays new until watched');
+  assert.equal(checkNewEpisodes(14, 14, later.next).newCount, 0);
+  assert.equal(checkNewEpisodes(5, 14, { latest: 12 }).newCount, 0, 'not caught up: nothing new');
+  assert.equal(checkNewEpisodes(12, NaN, { latest: 12 }).newCount, 0);
 });

@@ -15,8 +15,14 @@ import { HeroCarousel } from '../components/HeroCarousel';
 import { AccountAvatarButton } from '../components/AccountAvatarButton.tsx';
 import { ErrorState } from 'streamkit/ui/ErrorState.tsx';
 import { hapticLight, hapticMedium } from '../services/hapticsService';
+import { getEpisodes } from '../providers/aniCliCore';
+import { getUpcomingAnime, type UpcomingAnime } from '../providers/catalogService';
+import { checkNewEpisodes, type EpisodeWatermark } from '../services/forYou';
+import { openPreview } from '../services/previewService';
 
 // Genres that get their own rail on the home screen, Netflix-style.
+// Newest episode seen per show, for New Episodes (see checkNewEpisodes).
+const WATERMARK_KEY = 'anistream:episode-watermarks';
 const HOME_ROW_GENRES = ['action', 'romance', 'comedy', 'fantasy', 'isekai'];
 // Scroll distance after which the hero is mostly gone and the top bar turns solid.
 const HERO_SCROLL_PX = 280;
@@ -87,11 +93,11 @@ const GenreRow: React.FC<{
 };
 
 // A rail of titles picked from the viewer's history (Because You Watched, Top Picks for You).
-const PersonalRail: React.FC<{ title: string; items: AnimeItem[]; onSelectAnime: (anime: AnimeItem) => void }> = ({ title, items, onSelectAnime }) => (
+const PersonalRail: React.FC<{ title: string; items: AnimeItem[]; onSelectAnime: (anime: AnimeItem) => void; badgeOf?: (anime: AnimeItem) => string | undefined }> = ({ title, items, onSelectAnime, badgeOf }) => (
   <div style={{ padding: '18px 0 4px 0' }}>
     <h2 style={{ fontSize: '17px', fontWeight: 700, color: 'var(--text-primary)', padding: '0 20px', marginBottom: '10px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</h2>
     <div className="rail" style={{ gap: '12px', padding: '0 20px 8px 20px' }}>
-      {items.map(anime => <PosterCard key={anime.id} anime={anime} width={118} onSelect={onSelectAnime} />)}
+      {items.map(anime => <PosterCard key={anime.id} anime={anime} width={118} onSelect={onSelectAnime} badge={badgeOf?.(anime)} />)}
     </div>
   </div>
 );
@@ -259,6 +265,45 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     return { because: because && because.items.length >= 4 ? because : undefined, picks: forYou.picks.filter(a => !out.has(a.id)) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [forYou, dismissedTick]);
+
+  // New Episodes: shows the viewer had caught up with that now have more (see checkNewEpisodes).
+  const [newEpisodes, setNewEpisodes] = useState<{ anime: AnimeItem; count: number }[]>([]);
+  useEffect(() => {
+    if (paused || history.length === 0) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      let marks: Record<string, EpisodeWatermark> = {};
+      try { marks = JSON.parse(localStorage.getItem(WATERMARK_KEY) || '{}') ?? {}; } catch { marks = {}; }
+      const shows = history.slice(0, 8);
+      const lists = await Promise.allSettled(shows.map(h => getEpisodes(h.animeId)));
+      if (cancelled) return;
+      const found: { anime: AnimeItem; count: number }[] = [];
+      lists.forEach((r, i) => {
+        if (r.status !== 'fulfilled' || r.value.length === 0) return;
+        const h = shows[i];
+        const latest = Math.max(...r.value.map(e => parseFloat(e.number)).filter(Number.isFinite));
+        const ep = parseFloat(h.episodeNumber);
+        const watched = isEpisodeFinished(h) ? ep : ep - 1;
+        const { newCount, next } = checkNewEpisodes(watched, latest, marks[h.animeId]);
+        marks[h.animeId] = next;
+        if (newCount > 0) found.push({ anime: { id: h.animeId, title: h.animeTitle, poster: h.poster, type: 'TV' }, count: newCount });
+      });
+      try { localStorage.setItem(WATERMARK_KEY, JSON.stringify(marks)); } catch { /* recorded next time */ }
+      setNewEpisodes(found);
+    }, 1500);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [historyKey, paused, refreshKey]);
+
+  // Coming Soon: the most anticipated unaired titles, in the viewer's favourite genre when known.
+  const [upcoming, setUpcoming] = useState<UpcomingAnime[]>([]);
+  const upcomingGenre = forYou.topGenres[0];
+  useEffect(() => {
+    if (paused) return;
+    let cancelled = false;
+    getUpcomingAnime(upcomingGenre).then(list => { if (!cancelled) setUpcoming(list); }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [upcomingGenre, paused, refreshKey]);
 
   // The viewer's favourite genres lead the genre rails ("Because You Like ..."), then the usual ones.
   // Before there is any history, the genres picked on first launch stand in.
@@ -476,10 +521,29 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </div>
       )}
 
+      {newEpisodes.length > 0 && (
+        <PersonalRail
+          title="New Episodes"
+          items={newEpisodes.map(n => n.anime)}
+          onSelectAnime={onSelectAnime}
+          badgeOf={a => { const n = newEpisodes.find(x => x.anime.id === a.id)?.count ?? 0; return n > 0 ? `${n} new` : undefined; }}
+        />
+      )}
+
       {shownForYou.because && (
         <PersonalRail title={`Because You Watched ${shownForYou.because.title}`} items={shownForYou.because.items} onSelectAnime={onSelectAnime} />
       )}
       {shownForYou.picks.length >= 4 && <PersonalRail title="Top Picks for You" items={shownForYou.picks} onSelectAnime={onSelectAnime} />}
+
+      {upcoming.length >= 4 && (
+        <PersonalRail
+          title={upcomingGenre ? `Coming Soon in ${upcomingGenre}` : 'Coming Soon'}
+          items={upcoming.map(u => u.anime).filter(a => !getDismissed(NOT_INTERESTED_KEY).has(a.id))}
+          // Not on the streaming site yet: the quick preview shows the story and My List.
+          onSelectAnime={a => openPreview(a)}
+          badgeOf={a => upcoming.find(u => u.anime.id === a.id)?.starts || 'Soon'}
+        />
+      )}
 
       {/* Genre rails */}
       {genreRails.map(({ genre, title }) => (
