@@ -2908,7 +2908,10 @@ public class ExoPlayerActivity extends AppCompatActivity {
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(MIN_BUFFER_MS, MAX_BUFFER_MS, BUFFER_FOR_PLAYBACK_MS, BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
                 .setBackBuffer(BACK_BUFFER_MS, true)
-                .setPrioritizeTimeOverSizeThresholds(true)
+                // A byte cap from the app's heap limit (BufferBudget): time alone let a 4K stream
+                // hold hundreds of MB. Size wins over time so the cap holds.
+                .setTargetBufferBytes(BufferBudget.targetBytes())
+                .setPrioritizeTimeOverSizeThresholds(false)
                 .build();
 
         // Media audio focus (pause for calls, duck for notifications) and

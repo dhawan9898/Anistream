@@ -41,6 +41,11 @@ button { font-family: inherit; }
   overscroll-behavior-x: contain;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
+  /* Rails below the fold are not laid out or painted until scrolled near: a Home screen of 15+
+     rails of posters costs a fraction of the work on load. "auto" keeps each rail's last real
+     height once seen; the 220px is only the first guess. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
 }
 
 .rail::-webkit-scrollbar { display: none; }
