@@ -599,7 +599,11 @@ public class ExoPlayerActivity extends AppCompatActivity {
         }
     }
 
+    // Earbud (in-ear detection), headset and lock-screen play/pause (PlayerSession).
+    private final PlayerSession playerSession = new PlayerSession();
+
     private void releasePlayer() {
+        playerSession.release();
         handler.removeCallbacks(subtitleSyncTicker);
         handler.removeCallbacks(progressTicker);
         handler.removeCallbacks(autoRetryRunnable);
@@ -2932,6 +2936,7 @@ public class ExoPlayerActivity extends AppCompatActivity {
                 .setHandleAudioBecomingNoisy(true)
                 .build();
         playerView.setPlayer(player);
+        playerSession.attach(this, player);
         applyVideoEffects();
         applyQualityCap();
         player.setPlaybackSpeed(playbackSpeed);
@@ -3719,6 +3724,8 @@ public class ExoPlayerActivity extends AppCompatActivity {
     protected void onStart() {
         super.onStart();
         activityStopped = false;
+        // Back on screen: earbud and headset play/pause reach the player again.
+        playerSession.attach(this, player);
     }
 
     // The app is told the player closed the moment it starts closing, not when Android gets round to
@@ -3750,6 +3757,9 @@ public class ExoPlayerActivity extends AppCompatActivity {
         // system has already left PiP mode, so this pauses as before.)
         if (player != null && !inPip()) {
             player.pause();
+            // Off screen the session would let earbuds put back in (in-ear detection sends Play)
+            // resume the episode with nothing showing. onStart attaches it again.
+            playerSession.release();
         }
     }
 
@@ -3778,6 +3788,7 @@ public class ExoPlayerActivity extends AppCompatActivity {
             sprites.release();
             sprites = null;
         }
+        playerSession.release();
         if (player != null) {
             player.release();
             player = null;
