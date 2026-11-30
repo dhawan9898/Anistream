@@ -1,9 +1,11 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Play, ChevronRight, ChevronDown, RefreshCw } from 'lucide-react';
 import { getTrendingAnime, refreshBrowsePages, type AnimeItem } from '../providers/aniCliCore';
 import { getWatchHistory, isEpisodeFinished, subscribeLibraryChanges, type WatchHistoryItem } from '../services/historyService';
 import { FadeImage } from 'streamkit/ui/FadeImage.tsx';
-import { clearGenrePages, getAnimeByGenre, getGenres, type Genre } from '../providers/catalogService';
+import { clearGenrePages, DEFAULT_GENRES, getAnimeByGenre, getAnimeDetails, getGenres, type Genre } from '../providers/catalogService';
+import { blendRecommendations } from 'streamkit/core/recommend.ts';
+import { genreAffinity, historyEngagement, strongestSeeds } from '../services/forYou';
 import { PosterCard } from '../components/PosterCard';
 import { GenrePicker } from '../components/GenrePicker';
 import { HeroCarousel } from '../components/HeroCarousel';
@@ -24,7 +26,9 @@ const GenreRow: React.FC<{
   onSeeAll: () => void;
   // Bumped by pull to refresh: the rail loads again, keeping its posters until the new ones arrive.
   refreshKey: number;
-}> = ({ genre, onSelectAnime, onSeeAll, refreshKey }) => {
+  // Heading override ("Because You Like Action" for the viewer's favourite genres).
+  title?: string;
+}> = ({ genre, onSelectAnime, onSeeAll, refreshKey, title }) => {
   const [items, setItems] = useState<AnimeItem[] | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   // Rails are only fetched once they are near the screen, so opening the app
@@ -56,7 +60,7 @@ const GenreRow: React.FC<{
   return (
     <div ref={rootRef} style={{ padding: '18px 0 4px 0' }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 20px', marginBottom: '10px' }}>
-        <h2 style={{ fontSize: '17px', fontWeight: 700, color: 'var(--text-primary)' }}>{genre.name} Anime</h2>
+        <h2 style={{ fontSize: '17px', fontWeight: 700, color: 'var(--text-primary)' }}>{title ?? `${genre.name} Anime`}</h2>
         <button
           onClick={() => { hapticLight(); onSeeAll(); }}
           className="interactive"
@@ -78,6 +82,23 @@ const GenreRow: React.FC<{
     </div>
   );
 };
+
+// A rail of titles picked from the viewer's history (Because You Watched, Top Picks for You).
+const PersonalRail: React.FC<{ title: string; items: AnimeItem[]; onSelectAnime: (anime: AnimeItem) => void }> = ({ title, items, onSelectAnime }) => (
+  <div style={{ padding: '18px 0 4px 0' }}>
+    <h2 style={{ fontSize: '17px', fontWeight: 700, color: 'var(--text-primary)', padding: '0 20px', marginBottom: '10px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</h2>
+    <div className="rail" style={{ gap: '12px', padding: '0 20px 8px 20px' }}>
+      {items.map(anime => <PosterCard key={anime.id} anime={anime} width={118} onSelect={onSelectAnime} />)}
+    </div>
+  </div>
+);
+
+interface ForYou {
+  because?: { title: string; items: AnimeItem[] };
+  picks: AnimeItem[];
+  // Genre names the viewer watches most, strongest first.
+  topGenres: string[];
+}
 
 interface HomeScreenProps {
   onSelectAnime: (anime: AnimeItem) => void;
@@ -191,6 +212,50 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       unsubscribe();
     };
   }, [paused]);
+
+  // Personal rails from the viewer's history: the related titles of the shows they watched most
+  // (AniList recommendations, cached with each title's details), blended so what several shows
+  // agree on comes first; never something already in history. Starts a moment after Home settles,
+  // so it does not compete with the feed above it.
+  const [forYou, setForYou] = useState<ForYou>({ picks: [], topGenres: [] });
+  const historyKey = history.slice(0, 15).map(h => `${h.animeId}:${h.episodeNumber}`).join(',');
+  useEffect(() => {
+    if (paused || history.length === 0) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      const seeds = strongestSeeds(history, 4);
+      const results = await Promise.allSettled(seeds.map(s =>
+        getAnimeDetails({ id: s.item.animeId, title: s.item.animeTitle, poster: s.item.poster, type: 'TV' })));
+      if (cancelled) return;
+      const watched = new Set(history.map(h => h.animeId));
+      const lists = results.flatMap((r, i) => (r.status === 'fulfilled' ? [{ seed: seeds[i], details: r.value }] : []));
+      // Because You Watched: the most recent show actually watched (not just opened).
+      const recent = history.find(h => historyEngagement(h) >= 5);
+      const recentDetails = recent ? lists.find(l => l.seed.item.animeId === recent.animeId)?.details : undefined;
+      const becauseItems = (recentDetails?.suggestions ?? []).filter(a => !watched.has(a.id));
+      const because = recent && becauseItems.length >= 4 ? { title: recent.animeTitle, items: becauseItems.slice(0, 15) } : undefined;
+      const picks = blendRecommendations(
+        lists.filter(l => l.seed.item.animeId !== recent?.animeId || !because).map(l => ({ weight: l.seed.weight, items: l.details.suggestions })),
+        { keyOf: a => a.id, exclude: new Set([...watched, ...(because?.items.map(a => a.id) ?? [])]), limit: 18 }
+      );
+      setForYou({
+        because,
+        picks: picks.length >= 4 ? picks : [],
+        topGenres: genreAffinity(lists.map(l => ({ weight: l.seed.weight, genres: l.details.genres })), 3)
+      });
+    }, 1200);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [historyKey, paused, refreshKey]);
+
+  // The viewer's favourite genres lead the genre rails ("Because You Like ..."), then the usual ones.
+  const genreRails = useMemo(() => {
+    const favourite = forYou.topGenres
+      .map(name => DEFAULT_GENRES.find(g => g.name.toLowerCase() === name.toLowerCase()))
+      .filter((g): g is Genre => !!g);
+    const rest = rowGenres.filter(g => !favourite.some(f => f.slug === g.slug));
+    return [...favourite.map(g => ({ genre: g, title: `Because You Like ${g.name}` })), ...rest.map(g => ({ genre: g, title: undefined }))].slice(0, 7);
+  }, [forYou.topGenres, rowGenres]);
 
   return (
     <div
@@ -389,10 +454,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </div>
       )}
 
+      {forYou.because && (
+        <PersonalRail title={`Because You Watched ${forYou.because.title}`} items={forYou.because.items} onSelectAnime={onSelectAnime} />
+      )}
+      {forYou.picks.length > 0 && <PersonalRail title="Top Picks for You" items={forYou.picks} onSelectAnime={onSelectAnime} />}
+
       {/* Genre rails */}
-      {rowGenres.map(genre => (
+      {genreRails.map(({ genre, title }) => (
         <GenreRow
           key={genre.slug}
+          title={title}
           genre={genre}
           onSelectAnime={onSelectAnime}
           onSeeAll={() => onSelectGenre(genre)}
