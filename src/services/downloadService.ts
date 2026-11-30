@@ -239,6 +239,30 @@ export async function startDownload(anime: AnimeItem, episode: EpisodeItem, mode
   }
 }
 
+/**
+ * Downloads several episodes (a season, or the range shown), one after another: each needs its
+ * stream resolved on the site first, and asking for twenty at once is how a site starts refusing.
+ * Episodes already downloaded or on their way are skipped. Resolves once all were handed over.
+ */
+export async function downloadEpisodes(anime: AnimeItem, episodes: EpisodeItem[], mode: 'sub' | 'dub', onProgress?: (done: number, total: number) => void): Promise<void> {
+  const todo = episodes.filter(ep => {
+    const r = records.get(downloadId(anime.id, ep.id, mode));
+    return !r || r.state === 'failed' || r.state === 'stopped';
+  }).slice(0, 50);
+  for (let i = 0; i < todo.length; i++) {
+    try { await startDownload(anime, todo[i], mode); } catch (err) { console.warn('[downloads] could not start', todo[i].number, err); }
+    onProgress?.(i + 1, todo.length);
+  }
+}
+
+/** How many of `episodes` still need downloading (not done, queued or in progress). */
+export function episodesToDownload(animeId: string, episodes: EpisodeItem[], mode: 'sub' | 'dub'): number {
+  return episodes.filter(ep => {
+    const r = records.get(downloadId(animeId, ep.id, mode));
+    return !r || r.state === 'failed' || r.state === 'stopped';
+  }).length;
+}
+
 export async function removeDownload(id: string): Promise<void> {
   await initDownloads();
   records.delete(id);

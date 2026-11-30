@@ -23,9 +23,10 @@ import { LONG_RUNNING_EPISODES } from '../providers/seasonService';
 import { getAnimeDetails, hasDub, resolveAnime, type AnimeDetails } from '../providers/catalogService';
 import { PosterCard } from '../components/PosterCard';
 import { DownloadButton } from '../components/DownloadButton';
-import { downloadsSupported, downloadId, startDownload, removeDownload } from '../services/downloadService';
+import { downloadsSupported, downloadId, startDownload, removeDownload, downloadEpisodes, episodesToDownload } from '../services/downloadService';
 import { useDownloads } from '../services/useDownloads';
 import { hapticLight, hapticMedium, hapticSuccess, hapticSelection } from '../services/hapticsService';
+import { Download as DownloadIcon } from 'lucide-react';
 
 interface AnimeDetailScreenProps {
   anime: AnimeItem;
@@ -74,6 +75,8 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
   // Per-episode thumbnails/synopses (Kitsu), filled in for the visible range.
   const [epInfo, setEpInfo] = useState<Record<string, EpisodeInfo>>({});
   const canDownload = downloadsSupported();
+  // A season download in progress: how many episodes were handed to the downloader so far.
+  const [bulk, setBulk] = useState<{ done: number; total: number } | null>(null);
   // Whether an English dub exists: undefined until known (the option stays
   // visible meanwhile), false hides it everywhere.
   const [dubAvailable, setDubAvailable] = useState<boolean | undefined>(
@@ -609,6 +612,28 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                {/* Download the whole season (or the range shown), one episode after another. */}
+                {canDownload && playAnime && (() => {
+                  const left = episodesToDownload(shown.id, listEpisodes, playMode);
+                  if (left === 0 && !bulk) return null;
+                  return (
+                    <button
+                      onClick={() => {
+                        if (bulk) return;
+                        hapticSelection();
+                        setBulk({ done: 0, total: left });
+                        void downloadEpisodes(playAnime, listEpisodes, playMode, (done, total) => setBulk({ done, total }))
+                          .finally(() => setBulk(null));
+                      }}
+                      disabled={!!bulk}
+                      className="interactive glass-pill"
+                      style={{ alignSelf: 'flex-start', padding: '8px 14px', borderRadius: 'var(--radius-pill)', fontSize: '13px', fontWeight: 700, color: 'var(--text-primary)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                    >
+                      <DownloadIcon size={15} aria-hidden="true" />
+                      {bulk ? `Starting downloads ${bulk.done}/${bulk.total}…` : `Download ${left} episode${left === 1 ? '' : 's'}`}
+                    </button>
+                  );
+                })()}
                 {listEpisodes.map((ep) => {
                   const isLastWatched = history?.episodeId === ep.id;
                   const entry = progress[ep.id];

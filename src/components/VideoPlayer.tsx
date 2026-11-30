@@ -2,7 +2,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import Hls from 'hls.js';
 import {
-  Play, Pause, RotateCcw, RotateCw, ArrowLeft, Maximize, Minimize, SkipForward,
+  Play, Pause, RotateCcw, RotateCw, ArrowLeft, Maximize, Minimize, SkipForward, PictureInPicture2,
   Volume2, VolumeX, Loader2, Gauge, Lock, LockOpen, Layers, MessageSquareText
 } from 'lucide-react';
 import type { StreamSource, EpisodeItem } from '../providers/aniCliCore';
@@ -784,6 +784,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     resetControlsTimer();
   };
 
+  // Picture-in-picture (browsers that support it): the video keeps playing in a small window.
+  const canPip = typeof document !== 'undefined' && !!document.pictureInPictureEnabled;
+  const togglePip = async () => {
+    const v = videoRef.current;
+    if (!v) return;
+    try {
+      if (document.pictureInPictureElement) await document.exitPictureInPicture();
+      else await v.requestPictureInPicture();
+    } catch (err) {
+      console.warn('[player] picture-in-picture failed:', err);
+    }
+  };
+
   const toggleFullscreen = async () => {
     const container = containerRef.current;
     if (!container) return;
@@ -1072,6 +1085,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           >
             {selectedQuality}
           </button>
+          {canPip && (
+            <button onClick={() => { void togglePip(); }} className="interactive nf-icon-btn" aria-label="Picture in picture">
+              <PictureInPicture2 size={22} />
+            </button>
+          )}
           <button onClick={toggleFullscreen} className="interactive nf-icon-btn" aria-label="Fullscreen">
             {isFullscreen ? <Minimize size={24} /> : <Maximize size={24} />}
           </button>
