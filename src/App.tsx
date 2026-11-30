@@ -969,6 +969,7 @@ export const App: React.FC = () => {
             onPlayHistoryItem={handlePlayFromHistory}
             onPlayDownload={handlePlayDownload}
             onSelectAnime={pushAnime}
+            onBrowse={() => switchTab('home')}
           />
         ))}
         {tabPane('settings', (

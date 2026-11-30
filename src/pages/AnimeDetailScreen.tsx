@@ -403,7 +403,7 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
             <button
               onClick={handleBookmarkToggle}
               className="interactive glass-pill-dark"
-              aria-label={isBookmarked ? "In Watchlist" : "Add to Watchlist"}
+              aria-label={isBookmarked ? "In My List" : "Add to My List"}
               style={{
                 width: '42px',
                 height: '42px',
