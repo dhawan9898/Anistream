@@ -23,7 +23,28 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- anistream://search?q=... : MangaPill's "Watch the anime" opens the search for it. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="anistream" android:host="search" />
+            </intent-filter>
+
         </activity>
+
+        <!-- Home-screen widget: continue watching (ContinueWatchingWidget.java). -->
+        <receiver
+            android:name=".ContinueWatchingWidget"
+            android:exported="false"
+            android:label="@string/widget_continue_watching_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/continue_watching_widget" />
+        </receiver>
 
         <activity
             android:name=".ExoPlayerActivity"

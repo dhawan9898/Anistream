@@ -27,6 +27,10 @@ import { downloadsSupported, downloadId, startDownload, removeDownload, download
 import { useDownloads } from '../services/useDownloads';
 import { hapticLight, hapticMedium, hapticSuccess, hapticSelection } from '../services/hapticsService';
 import { Download as DownloadIcon } from 'lucide-react';
+import { EpisodeSkeleton } from 'streamkit/ui/EpisodeSkeleton.tsx';
+import { BookOpen } from 'lucide-react';
+import { CrossApp, mangaSearchLink } from '../plugins/crossAppPlugin';
+import { Capacitor } from '@capacitor/core';
 
 interface AnimeDetailScreenProps {
   anime: AnimeItem;
@@ -75,6 +79,8 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
   // Per-episode thumbnails/synopses (Kitsu), filled in for the visible range.
   const [epInfo, setEpInfo] = useState<Record<string, EpisodeInfo>>({});
   const canDownload = downloadsSupported();
+  // A short note when the sibling app is not installed.
+  const [crossNote, setCrossNote] = useState<string | null>(null);
   // A season download in progress: how many episodes were handed to the downloader so far.
   const [bulk, setBulk] = useState<{ done: number; total: number } | null>(null);
   // Whether an English dub exists: undefined until known (the option stays
@@ -376,6 +382,23 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
             <ArrowLeft size={20} />
           </button>
 
+          {resolved && Capacitor.isNativePlatform() && (
+            // The manga of this title in MangaPill (the sibling app), when it is installed.
+            <button
+              onClick={() => {
+                hapticSelection();
+                CrossApp.open({ url: mangaSearchLink(shown.title) })
+                  .then(r => { if (!r.opened) { setCrossNote('Install MangaPill to read the manga'); window.setTimeout(() => setCrossNote(null), 3500); } })
+                  .catch(() => undefined);
+              }}
+              className="interactive glass-pill-dark"
+              aria-label="Read the manga in MangaPill"
+              title="Read the manga"
+              style={{ width: '42px', height: '42px', borderRadius: 'var(--radius-pill)', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 4px 14px rgba(0,0,0,0.45)', color: 'var(--text-primary)', marginLeft: 'auto', marginRight: '10px' }}
+            >
+              <BookOpen size={20} />
+            </button>
+          )}
           {resolved && (
             <button
               onClick={handleBookmarkToggle}
@@ -397,6 +420,11 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
             </button>
           )}
         </div>
+        {crossNote && (
+          <div role="status" style={{ position: 'absolute', top: 'calc(var(--safe-top) + 62px)', right: '20px', zIndex: 5, padding: '8px 12px', borderRadius: 'var(--radius-sm)', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)', fontSize: '12px', fontWeight: 600, boxShadow: 'var(--shadow-sm)' }}>
+            {crossNote}
+          </div>
+        )}
       </div>
 
       <div style={{ padding: '0 20px', marginTop: '-74px', position: 'relative', zIndex: 10 }}>
@@ -606,10 +634,7 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
             {episodesError && !loading ? (
               <ErrorState compact message="Couldn't load the episode list." onRetry={retryEpisodes} />
             ) : loading ? (
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '40px 0', gap: '10px', color: 'var(--text-secondary)' }}>
-                <Loader2 size={24} className="animate-spin" />
-                <span style={{ fontSize: '14px' }}>Fetching episodes...</span>
-              </div>
+              <EpisodeSkeleton />
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 {/* Download the whole season (or the range shown), one episode after another. */}

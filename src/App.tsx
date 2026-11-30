@@ -44,6 +44,7 @@ import { markOnboardingDone, onboardingDone, setPickedGenres } from 'streamkit/c
 import { PICKED_GENRES_KEY } from './services/suggestionPrefs';
 import { DEFAULT_GENRES } from './providers/catalogService';
 import { OfflineBanner } from 'streamkit/ui/OfflineBanner.tsx';
+import { CrossApp } from './plugins/crossAppPlugin';
 
 // Genres offered on first launch (the ones with home rails and broad catalogues).
 const ONBOARDING_GENRE_SLUGS = ['action', 'adventure', 'comedy', 'drama', 'fantasy', 'romance', 'isekai', 'slice-of-life', 'sci-fi', 'mystery', 'horror', 'sports', 'supernatural', 'shounen'];
@@ -193,6 +194,11 @@ export const App: React.FC = () => {
     setCurrentTab(tab);
     setMountedTabs(prev => (prev[tab] ? prev : { ...prev, [tab]: true }));
   };
+  // For effects that subscribe once (a link opening the app) and must call the current switchTab.
+  const switchTabRef = useRef(switchTab);
+  useEffect(() => { switchTabRef.current = switchTab; });
+  const pushAnimeRef = useRef(pushAnime);
+  useEffect(() => { pushAnimeRef.current = pushAnime; });
   const [theme, setThemeState] = useState<ThemeMode>(getStoredThemeSync());
 
   // Apply the theme to <html> (index.html already set an initial value
@@ -260,6 +266,30 @@ export const App: React.FC = () => {
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
   const [showUpdateBanner, setShowUpdateBanner] = useState(true);
   const [showWhatsNew, setShowWhatsNew] = useState(false);
+  // Opened from MangaPill's "Watch the anime" (anistream://search?q=...): show that search.
+  const [requestedSearch, setRequestedSearch] = useState<{ text: string; nonce: number } | null>(null);
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    const show = (q?: string) => {
+      if (!q) return;
+      setRequestedSearch({ text: q, nonce: Date.now() });
+      switchTabRef.current('search');
+    };
+    CrossApp.takeLaunchSearch().then(r => show(r.query)).catch(() => undefined);
+    const handle = CrossApp.addListener('launchSearch', e => show(e.query));
+    // A Continue watching widget row: open that show's page.
+    const openTitle = (t: { id?: string; title?: string; poster?: string }) => {
+      if (!t.id) return;
+      pushAnimeRef.current({ id: t.id, title: t.title || '', poster: t.poster || '', type: 'TV' });
+    };
+    CrossApp.takeLaunchTitle().then(openTitle).catch(() => undefined);
+    const titleHandle = CrossApp.addListener('launchTitle', openTitle);
+    return () => {
+      void handle.then(h => h.remove()).catch(() => undefined);
+      void titleHandle.then(h => h.remove()).catch(() => undefined);
+    };
+  }, []);
+
   // First launch with no history: ask which genres the viewer likes (skippable, asked once).
   const [askGenres, setAskGenres] = useState(false);
   useEffect(() => {
@@ -926,6 +956,7 @@ export const App: React.FC = () => {
         ))}
         {tabPane('search', (
           <SearchScreen
+            requestedQuery={requestedSearch}
             active={currentTab === 'search' && !covered}
             onBack={() => switchTab('home')}
             onSelectAnime={pushAnime}

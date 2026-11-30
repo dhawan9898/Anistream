@@ -18,11 +18,14 @@ interface SearchScreenProps {
   active: boolean;
   onBack: () => void;
   onSelectAnime: (anime: AnimeItem) => void;
+  // A search asked for from outside (a link from MangaPill); a new nonce runs it again.
+  requestedQuery?: { text: string; nonce: number } | null;
 }
 
 export const SearchScreen: React.FC<SearchScreenProps> = ({
   active,
   onBack,
+  requestedQuery,
   onSelectAnime
 }) => {
   // Shown while the box is empty, like Netflix/Apple "Top Searches".
@@ -89,6 +92,11 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   // Search is pressed.
   const [recent, setRecent] = useState<string[]>(() => getRecentSearches(RECENT_KEY));
   const remember = (text: string) => { if (text.trim()) setRecent(addRecentSearch(RECENT_KEY, text)); };
+
+  useEffect(() => {
+    if (requestedQuery?.text) handleSearch(requestedQuery.text, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedQuery?.nonce]);
 
   const handleSearch = (searchTerm: string, immediate = true) => {
     setQuery(searchTerm);
