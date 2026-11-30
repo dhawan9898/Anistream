@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Play, ChevronRight, ChevronDown } from 'lucide-react';
-import { getTrendingAnime, type AnimeItem } from '../providers/aniCliCore';
+import { Play, ChevronRight, ChevronDown, RefreshCw } from 'lucide-react';
+import { getTrendingAnime, refreshBrowsePages, type AnimeItem } from '../providers/aniCliCore';
 import { getWatchHistory, isEpisodeFinished, subscribeLibraryChanges, type WatchHistoryItem } from '../services/historyService';
 import { FadeImage } from 'streamkit/ui/FadeImage.tsx';
-import { getAnimeByGenre, getGenres, type Genre } from '../providers/catalogService';
+import { clearGenrePages, getAnimeByGenre, getGenres, type Genre } from '../providers/catalogService';
 import { PosterCard } from '../components/PosterCard';
 import { GenrePicker } from '../components/GenrePicker';
 import { HeroCarousel } from '../components/HeroCarousel';
@@ -20,7 +20,9 @@ const GenreRow: React.FC<{
   genre: Genre;
   onSelectAnime: (anime: AnimeItem) => void;
   onSeeAll: () => void;
-}> = ({ genre, onSelectAnime, onSeeAll }) => {
+  // Bumped by pull to refresh: the rail loads again, keeping its posters until the new ones arrive.
+  refreshKey: number;
+}> = ({ genre, onSelectAnime, onSeeAll, refreshKey }) => {
   const [items, setItems] = useState<AnimeItem[] | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   // Rails are only fetched once they are near the screen, so opening the app
@@ -42,10 +44,10 @@ const GenreRow: React.FC<{
     if (!near) return;
     let cancelled = false;
     getAnimeByGenre(genre, 1).then(page => {
-      if (!cancelled) setItems(page.items.slice(0, 15));
-    }).catch(() => { if (!cancelled) setItems([]); });
+      if (!cancelled) setItems(prev => (page.items.length === 0 && prev?.length ? prev : page.items.slice(0, 15)));
+    }).catch(() => { if (!cancelled) setItems(prev => (prev?.length ? prev : [])); });
     return () => { cancelled = true; };
-  }, [genre, near]);
+  }, [genre, near, refreshKey]);
 
   if (items && items.length === 0) return null;
 
@@ -106,6 +108,37 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [trendingError, setTrendingError] = useState<boolean>(false);
   const [trendingAttempt, setTrendingAttempt] = useState<number>(0);
 
+  // Pull down from the top to refresh, as on CineStream: the home feed and every genre rail load
+  // again. What is on screen stays until the new lists arrive; the bubble spins until the feed answers.
+  const [pull, setPull] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const pullStart = useRef<number | null>(null);
+  const PULL_TRIGGER = 64;
+
+  const onTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    pullStart.current = e.currentTarget.scrollTop <= 0 && !refreshing ? e.touches[0].clientY : null;
+  };
+  const onTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (pullStart.current === null) return;
+    const dy = e.touches[0].clientY - pullStart.current;
+    if (dy <= 0 || e.currentTarget.scrollTop > 0) { if (pull) setPull(0); return; }
+    setPull(Math.min(dy * 0.5, 96));
+  };
+  const onTouchEnd = () => {
+    const shouldRefresh = pullStart.current !== null && pull >= PULL_TRIGGER;
+    pullStart.current = null;
+    setPull(0);
+    if (!shouldRefresh) return;
+    hapticMedium();
+    setRefreshing(true);
+    refreshBrowsePages();
+    clearGenrePages();
+    setTrendingError(false);
+    setTrendingAttempt(n => n + 1);
+    setRefreshKey(k => k + 1);
+  };
+
   useEffect(() => {
     let cancelled = false;
     getTrendingAnime()
@@ -119,7 +152,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         if (!cancelled) setTrendingError(true);
       })
       .finally(() => {
-        if (!cancelled) setLoadingTrending(false);
+        if (!cancelled) {
+          setLoadingTrending(false);
+          setRefreshing(false);
+        }
       });
     return () => { cancelled = true; };
   }, [trendingAttempt]);
@@ -147,18 +183,34 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   }, [paused]);
 
   return (
-    <div className="screen-scroll" style={{ paddingBottom: '108px', position: 'relative' }}>
+    <div
+      className="screen-scroll"
+      style={{ paddingBottom: '108px', position: 'relative' }}
+      onTouchStart={onTouchStart}
+      onTouchMove={onTouchMove}
+      onTouchEnd={onTouchEnd}
+      onTouchCancel={onTouchEnd}
+    >
+      <div
+        className={`ptr-indicator${refreshing ? ' spinning' : ''}`}
+        aria-hidden
+        style={{
+          transform: `translate3d(-50%, ${refreshing ? 56 : pull - 40}px, 0) rotate(${refreshing ? 0 : pull * 4}deg)`,
+          opacity: refreshing ? 1 : Math.min(1, pull / PULL_TRIGGER)
+        }}
+      >
+        <RefreshCw size={18} />
+      </div>
       {/* Top Mobile Bar */}
       <div 
         style={{
           position: 'sticky',
           top: 0,
           zIndex: 40,
-          background: 'rgba(11, 11, 14, 0.82)',
-          WebkitBackdropFilter: 'blur(20px) saturate(180%)',
-          backdropFilter: 'blur(20px) saturate(180%)',
-          borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
-          padding: 'calc(var(--safe-top) + 12px) 20px 12px 20px',
+          // Gradient only, no blur (same bar as CineStream): a blurred sticky bar re-renders the
+          // whole feed under it on every scroll frame.
+          background: 'linear-gradient(180deg, rgba(9,9,15,0.94) 0%, rgba(9,9,15,0.72) 70%, transparent 100%)',
+          padding: 'calc(var(--safe-top) + 12px) 20px 8px 20px',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between'
@@ -332,6 +384,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           genre={genre}
           onSelectAnime={onSelectAnime}
           onSeeAll={() => onSelectGenre(genre)}
+          refreshKey={refreshKey}
         />
       ))}
 

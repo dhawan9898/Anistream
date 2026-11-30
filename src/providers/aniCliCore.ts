@@ -182,6 +182,18 @@ export function fetchSiteHtml(path: string): Promise<string> {
   }));
 }
 
+// Pull to refresh: browse pages saved before this moment are no longer "fresh", so the next load
+// asks the network. They still stand in when the network fails, so refreshing offline loses nothing.
+let browseRefreshedAt = 0;
+
+/** Drops the cached browse pages (home feed, genre listings) so they load again from the site. */
+export function refreshBrowsePages(): void {
+  browseRefreshedAt = Date.now();
+  for (const key of [...responseCache.keys()]) {
+    if (key.startsWith('html:') && !key.startsWith('html:/search')) responseCache.delete(key);
+  }
+}
+
 // Disk layer under the in-memory cache: a copy younger than ttlMs is used
 // as is (instant cold start); otherwise the network is asked, and if that
 // fails the last saved copy (up to MAX_STALE_MS old) stands in.
@@ -192,7 +204,7 @@ async function loadPersisted(
   load: () => Promise<string>
 ): Promise<string> {
   const saved = persist ? await readPersisted(key) : null;
-  if (saved && Date.now() - saved.savedAt < ttlMs) return saved.value;
+  if (saved && Date.now() - saved.savedAt < ttlMs && saved.savedAt >= browseRefreshedAt) return saved.value;
   // No connection: use the saved copy right away instead of waiting for the
   // request to time out.
   if (saved && isOffline() && Date.now() - saved.savedAt < MAX_STALE_MS) return saved.value;

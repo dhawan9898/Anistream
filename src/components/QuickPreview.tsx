@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom';
 import { Bookmark, Check, Info, X } from 'lucide-react';
 import { FadeImage } from 'streamkit/ui/FadeImage.tsx';
 import { useBackHandler } from 'streamkit/core/backStack.ts';
+import { useDialogFocus } from 'streamkit/ui/useDialogFocus.ts';
 import type { AnimeItem } from '../providers/aniCliCore';
 import { getAnimeDetails, resolveAnime } from '../providers/catalogService';
 import { getBookmarks, subscribeLibraryChanges, toggleBookmark } from '../services/historyService';
@@ -30,6 +31,8 @@ const PreviewCard: React.FC<{ anime: AnimeItem; onOpenDetails: (anime: AnimeItem
   const [genres, setGenres] = useState<string[]>(anime.genres ?? []);
   const [loadingDetails, setLoadingDetails] = useState(!anime.description);
   const [saved, setSaved] = useState(false);
+  // Focus moves into the dialog, Tab stays in it, and it returns to the opener on close.
+  const dialogRef = useDialogFocus<HTMLDivElement>(true);
 
   // Description and genres: the title's own, else looked up (best effort).
   useEffect(() => {
@@ -64,6 +67,7 @@ const PreviewCard: React.FC<{ anime: AnimeItem; onOpenDetails: (anime: AnimeItem
 
   return createPortal(
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={anime.title}

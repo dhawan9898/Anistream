@@ -248,6 +248,11 @@ export async function findGenre(name: string): Promise<Genre | undefined> {
 
 const genrePageCache = new Map<string, Promise<GenrePage>>();
 
+/** Pull to refresh: genre listings load again (with refreshBrowsePages for the pages under them). */
+export function clearGenrePages(): void {
+  genrePageCache.clear();
+}
+
 // One page of a genre's listing. `page` is 1-based; for page > 1 pass the
 // previous page's nextPath so the site's own pagination links are followed.
 // Cached for the session so backing out of a title doesn't refetch.
@@ -258,9 +263,10 @@ export function getAnimeByGenre(genre: Genre, page = 1, nextPath?: string): Prom
   const pending = loadGenrePage(genre, page, nextPath);
   genrePageCache.set(key, pending);
   trimOldest(genrePageCache, 60);
-  pending.then(result => {
-    if (result.items.length === 0) genrePageCache.delete(key);
-  });
+  // An empty or failed page is not kept, so a later visit (or pull to refresh) tries again. The
+  // rejection handler also keeps this bookkeeping chain from raising an unhandled rejection.
+  const forget = () => { if (genrePageCache.get(key) === pending) genrePageCache.delete(key); };
+  pending.then(result => { if (result.items.length === 0) forget(); }, forget);
   return pending;
 }
 
