@@ -43,6 +43,7 @@ import { GenreOnboarding } from 'streamkit/ui/GenreOnboarding.tsx';
 import { markOnboardingDone, onboardingDone, setPickedGenres } from 'streamkit/core/onboarding.ts';
 import { PICKED_GENRES_KEY } from './services/suggestionPrefs';
 import { DEFAULT_GENRES } from './providers/catalogService';
+import { OfflineBanner } from 'streamkit/ui/OfflineBanner.tsx';
 
 // Genres offered on first launch (the ones with home rails and broad catalogues).
 const ONBOARDING_GENRE_SLUGS = ['action', 'adventure', 'comedy', 'drama', 'fantasy', 'romance', 'isekai', 'slice-of-life', 'sci-fi', 'mystery', 'horror', 'sports', 'supernatural', 'shounen'];
@@ -1002,6 +1003,9 @@ export const App: React.FC = () => {
       />
 
       {/* What's new dialog once after update */}
+      {/* No connection: say so, and point at what still works. */}
+      {!isPlaying && !nativeOpen && <OfflineBanner onOpenDownloads={() => switchTab('library')} />}
+
       <GenreOnboarding
         open={askGenres && !showWhatsNew}
         appName="AniStream"

@@ -4,7 +4,7 @@ import React, { useEffect, useState, useRef } from 'react';
 import {
   PlayCircle, SkipForward, Rewind, Captions,
   Info, Bookmark, Clock, Loader2, Vibrate, Droplets,
-  RefreshCw, DownloadCloud, Bug, Upload, Download, ChevronRight, Wind, ThumbsDown
+  RefreshCw, DownloadCloud, Bug, Upload, Download, ChevronRight, Wind, ThumbsDown, Activity, AlertTriangle, ChevronDown
 } from 'lucide-react';
 import { getReduceMotion, setReduceMotion } from 'streamkit/core/motion.ts';
 import { clearDismissed, getDismissed } from 'streamkit/core/dismissed.ts';
@@ -33,6 +33,10 @@ import {
   saveHapticSettings,
   type HapticIntensity
 } from '../services/hapticsService';
+import { SourceStatusList } from 'streamkit/ui/SourceStatusList.tsx';
+import { readSourceStatus } from 'streamkit/core/sourceStatus.ts';
+import { SOURCE_STATUS_KEY } from '../providers/aniCliCore';
+import { clearRecentProblems, recentProblems } from '../services/errorReporter';
 
 const QUALITIES = [
   { id: 'Auto', label: 'Auto' }, { id: '1080p', label: '1080p' }, { id: '720p', label: '720p' }, { id: '480p', label: '480p' }
@@ -58,6 +62,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
   const [glassClear, setGlassClear] = useState(() => getGlassStyle() === 'clear');
   const [reduceMotion, setReduceMotionState] = useState(getReduceMotion);
   const [notInterested, setNotInterested] = useState(() => getDismissed(NOT_INTERESTED_KEY).size);
+  const [showSources, setShowSources] = useState(false);
+  const [showProblems, setShowProblems] = useState(false);
+  const [problems, setProblems] = useState(recentProblems);
   const [clearing, setClearing] = useState<boolean>(false);
   const [confirmingClearHistory, setConfirmingClearHistory] = useState<boolean>(false);
   const [confirmingClearBookmarks, setConfirmingClearBookmarks] = useState<boolean>(false);
@@ -284,6 +291,44 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
             disabled={!haptics.enabled}
             onSelect={level => { setHaptics(saveHapticSettings({ intensity: level })); hapticMedium(); }}
           />
+        </SettingsSection>
+
+        <SettingsSection title="Sources">
+          <SettingsRow
+            first
+            icon={<Activity size={18} />}
+            title="Source Status"
+            hint="Which servers answered in the last day, and how fast"
+            onClick={() => { hapticSelection(); setShowSources(v => !v); }}
+            trailing={showSources ? <ChevronDown size={16} color="var(--text-muted)" /> : <ChevronRight size={16} color="var(--text-muted)" />}
+          />
+          {showSources && <SourceStatusList rows={readSourceStatus(SOURCE_STATUS_KEY)} />}
+          <SettingsRow
+            icon={<AlertTriangle size={18} />}
+            title="Recent Problems"
+            hint="What failed lately, kept on this device"
+            onClick={() => { hapticSelection(); setProblems(recentProblems()); setShowProblems(v => !v); }}
+            trailing={<RowValue>{problems.length === 0 ? 'None' : problems.length}</RowValue>}
+          />
+          {showProblems && (
+            <div style={{ padding: '0 16px 14px' }}>
+              {problems.length === 0 ? (
+                <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>Nothing has gone wrong lately.</p>
+              ) : (
+                <>
+                  {problems.slice(0, 10).map(p => (
+                    <div key={`${p.kind}-${p.at}`} style={{ padding: '6px 0', borderBottom: '1px solid var(--border-subtle)' }}>
+                      <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{new Date(p.at).toLocaleString()} · {p.kind}{p.count > 1 ? ` · ${p.count}×` : ''}</div>
+                      <div style={{ fontSize: '13px', color: 'var(--text-primary)', wordBreak: 'break-word' }}>{p.message}</div>
+                    </div>
+                  ))}
+                  <button onClick={() => { hapticSelection(); clearRecentProblems(); setProblems([]); }} className="interactive glass-pill" style={{ marginTop: '10px', padding: '7px 14px', borderRadius: 'var(--radius-pill)', fontSize: '12px', fontWeight: 700, color: 'var(--text-secondary)' }}>
+                    Clear
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </SettingsSection>
 
         <SettingsSection title="Data">

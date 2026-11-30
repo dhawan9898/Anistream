@@ -4,6 +4,8 @@ import { Capacitor } from '@capacitor/core';
 import { fetchTimed } from 'streamkit/core/http.ts';
 import { resolveHedged } from 'streamkit/providers/hedged.ts';
 import { MAX_STALE_MS, isOffline, readPersisted, writePersisted } from '../services/persistentCache.ts';
+import { recordAttempt } from 'streamkit/core/sourceStatus.ts';
+import { isServerDisabled } from './serverSwitch.ts';
 
 export interface AnimeItem {
   id: string;          // e.g. "solo-leveling-season-2-arise-from-the-shadow-19413"
@@ -704,9 +706,29 @@ function parseSubtitleTracks(tracks: unknown): SubtitleTrack[] {
 
 // Resolves one server entry (base64 embed URL) to a playable stream, or
 // null when that server doesn't yield one.
+/** Settings -> Source status (per server host); see streamkit/core/sourceStatus. */
+export const SOURCE_STATUS_KEY = 'anistream:source-status';
+
+// Each server attempt is timed and noted for Source status; servers switched off remotely
+// (site-config.json "disabledServers") are skipped without a request.
 async function resolveEmbed(hash: string, episodeId: string, mode: 'sub' | 'dub'): Promise<StreamSource | null> {
   const embedUrl = decodeEmbedUrl(hash);
   if (!embedUrl) return null;
+  let host = '';
+  try { host = new URL(embedUrl).hostname; } catch { return null; }
+  if (isServerDisabled(host)) return null;
+  const started = Date.now();
+  try {
+    const source = await resolveEmbedPage(embedUrl, episodeId, mode);
+    recordAttempt(SOURCE_STATUS_KEY, host, !!source, Date.now() - started);
+    return source;
+  } catch (err) {
+    recordAttempt(SOURCE_STATUS_KEY, host, false, Date.now() - started);
+    throw err;
+  }
+}
+
+async function resolveEmbedPage(embedUrl: string, episodeId: string, mode: 'sub' | 'dub'): Promise<StreamSource | null> {
   console.log(`[aniCliCore] episodeId=${episodeId} mode=${mode} resolved embedUrl:`, embedUrl);
   const embedRes = await fetchTimed(embedUrl, {
     headers: {
