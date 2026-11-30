@@ -222,6 +222,9 @@ public class ExoPlayerActivity extends AppCompatActivity {
     private boolean postPlayDismissed = false;
 
     private float playbackSpeed = 1f;
+    // Settings -> Default Quality as a height cap (0 = Auto): adaptive streams stay at or below it.
+    // The value was passed in by ExoPlayerPlugin but never read, so the setting did nothing here.
+    private int maxQualityHeight = 0;
     private boolean screenLocked = false;
     private final Runnable hideUnlockRunnable = () -> {
         if (unlockContainer != null) unlockContainer.setVisibility(View.GONE);
@@ -507,6 +510,7 @@ public class ExoPlayerActivity extends AppCompatActivity {
         if (title != null) animeTitle = title;
         String episode = intent.getStringExtra("episode");
         if (episode != null) episodeNumber = episode;
+        if (intent.hasExtra("defaultQuality")) maxQualityHeight = qualityHeight(intent.getStringExtra("defaultQuality"));
         String mode = intent.getStringExtra("mode");
         if (mode != null && !mode.isEmpty()) currentMode = mode;
         if (currentMode == null || currentMode.isEmpty()) currentMode = "sub";
@@ -2815,6 +2819,40 @@ public class ExoPlayerActivity extends AppCompatActivity {
         showControls();
     }
 
+    // The Default Quality setting as a cap on adaptive streams. A stream whose renditions are all
+    // taller still plays its smallest one (ExoPlayer's default), and a rendition picked in the
+    // player's quality menu overrides the cap.
+    private void applyQualityCap() {
+        if (player == null || maxQualityHeight <= 0) return;
+        try {
+            player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                    .setMaxVideoSize(Integer.MAX_VALUE, maxQualityHeight).build());
+        } catch (Exception e) {
+            Log.w(TAG, "Could not apply the quality cap", e);
+        }
+    }
+
+    /**
+     * Height a "Default Quality" setting stands for ("1080p" -> 1080, "4K" -> 2160), or 0 for "Auto"
+     * or anything unreadable. Same reading as streamkit/core/quality.ts on the web side.
+     */
+    static int qualityHeight(String label) {
+        if (label == null) return 0;
+        String s = label.trim().toLowerCase(java.util.Locale.ROOT);
+        if (s.isEmpty() || s.equals("auto")) return 0;
+        if (s.matches(".*\\b8k\\b.*")) return 4320;
+        if (s.matches(".*\\b(4k|uhd)\\b.*")) return 2160;
+        if (s.matches(".*\\b2k\\b.*")) return 1440;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\d{3,4}").matcher(s);
+        if (m.find()) {
+            try { return Integer.parseInt(m.group()); } catch (NumberFormatException ignored) { return 0; }
+        }
+        if (s.contains("fhd") || s.contains("full hd")) return 1080;
+        if (s.matches(".*\\bhd\\b.*")) return 720;
+        if (s.matches(".*\\bsd\\b.*")) return 480;
+        return 0;
+    }
+
     private void initializePlayer(String videoUrl, String referer, String subtitlesJson) {
         initializePlayer(videoUrl, referer, subtitlesJson, 0L, true);
     }
@@ -2895,6 +2933,7 @@ public class ExoPlayerActivity extends AppCompatActivity {
                 .build();
         playerView.setPlayer(player);
         applyVideoEffects();
+        applyQualityCap();
         player.setPlaybackSpeed(playbackSpeed);
         // Start position goes in with the item: prepare() then seekTo()
         // downloaded the opening segments first and threw them away.
