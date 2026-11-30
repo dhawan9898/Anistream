@@ -90,6 +90,9 @@ public class CrossAppPlugin extends Plugin {
             res.put("opened", true);
         } catch (ActivityNotFoundException e) {
             res.put("opened", false);
+        } catch (RuntimeException e) {
+            // A malformed link, or the other app refusing it.
+            res.put("opened", false);
         }
         call.resolve(res);
     }

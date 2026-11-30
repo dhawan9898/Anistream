@@ -29,7 +29,11 @@ public class ContinueWatchingWidget extends AppWidgetProvider {
 
     @Override
     public void onUpdate(Context context, AppWidgetManager manager, int[] ids) {
-        render(context, manager, ids);
+        try {
+            render(context, manager, ids);
+        } catch (Exception ignored) {
+            // A widget is never worth a crash.
+        }
     }
 
     /** Re-renders every placed widget. Never throws. */

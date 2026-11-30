@@ -8,6 +8,7 @@ import type { Genre } from './providers/catalogService';
 import { ConfirmModal } from 'streamkit/ui/ConfirmModal.tsx';
 import { Home as HomeIcon, Search as SearchIcon, Library, Settings as SettingsIcon, DownloadCloud, Sparkles, X } from 'lucide-react';
 import { Dock, type DockTab } from 'streamkit/ui/Dock.tsx';
+import { ScreenBoundary } from 'streamkit/ui/ErrorBoundary.tsx';
 import { checkForUpdate, fetchReleaseNotes, type UpdateInfo } from './services/updateService';
 import { SharedElementTransitionOverlay } from './components/SharedElementTransitionOverlay';
 import { QuickPreview } from './components/QuickPreview';
@@ -847,8 +848,8 @@ export const App: React.FC = () => {
 
   const renderOverlays = () => {
     const nodes: React.ReactNode[] = [];
-    const push = (key: string, leaving: boolean, node: React.ReactNode) => {
-      nodes.push(<div key={key} className={`overlay${leaving ? ' leaving' : ''}${sharedOpenKeys.current.has(key) ? ' shared-open' : ''}`}><Suspense fallback={null}>{node}</Suspense></div>);
+    const push = (key: string, leaving: boolean, node: React.ReactNode, onBack?: () => void) => {
+      nodes.push(<div key={key} className={`overlay${leaving ? ' leaving' : ''}${sharedOpenKeys.current.has(key) ? ' shared-open' : ''}`}><ScreenBoundary onBack={onBack}><Suspense fallback={null}>{node}</Suspense></ScreenBoundary></div>);
     };
 
     // Genre page (open, or sliding out)
@@ -860,7 +861,7 @@ export const App: React.FC = () => {
           onSelectGenre={openGenre}
           onSelectAnime={pushAnime}
         />
-      ));
+      ), closeGenre);
     }
     closing.filter(c => c.genre).forEach(c => push(c.key, true, (
       <GenreScreen genre={c.genre!} onBack={() => undefined} onSelectGenre={() => undefined} onSelectAnime={() => undefined} />
@@ -882,7 +883,7 @@ export const App: React.FC = () => {
           onSelectAnime={pushAnime}
           onSwitchSeason={replaceTopAnime}
         />
-      ));
+      ), popAnime);
     });
     closing.filter(c => c.anime).forEach(c => push(c.key, true, (
       <AnimeDetailScreen
@@ -900,7 +901,7 @@ export const App: React.FC = () => {
   const tabPane = (tab: Tab, node: React.ReactNode) => (
     mountedTabs[tab] ? (
       <div key={tab} className="tab-pane" data-active={currentTab === tab}>
-        <Suspense fallback={null}>{node}</Suspense>
+        <ScreenBoundary><Suspense fallback={null}>{node}</Suspense></ScreenBoundary>
       </div>
     ) : null
   );
@@ -1003,6 +1004,7 @@ export const App: React.FC = () => {
 
       {/* Fullscreen Cinema Player */}
       {isPlaying && nowPlaying && (
+        <ScreenBoundary fullScreen onBack={closeWebPlayer} resetKey={nowPlaying.episode.id}>
         <Suspense fallback={<div style={{ position: 'fixed', inset: 0, background: '#000', zIndex: 9999 }} />}>
         <VideoPlayer
           streamSource={nowPlaying.source}
@@ -1022,6 +1024,7 @@ export const App: React.FC = () => {
           onProgressUpdate={handleProgressUpdate}
         />
         </Suspense>
+        </ScreenBoundary>
       )}
 
       {/* Bottom bar (slides away while a title page or the player is open). */}
