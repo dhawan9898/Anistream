@@ -13,6 +13,8 @@ import { hapticLight, hapticMedium } from '../services/hapticsService';
 
 // Genres that get their own rail on the home screen, Netflix-style.
 const HOME_ROW_GENRES = ['action', 'romance', 'comedy', 'fantasy', 'isekai'];
+// Scroll distance after which the hero is mostly gone and the top bar turns solid.
+const HERO_SCROLL_PX = 280;
 
 // One horizontally scrolling genre rail with a "See all" link into the
 // full genre page.
@@ -116,6 +118,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const pullStart = useRef<number | null>(null);
   const PULL_TRIGGER = 64;
 
+  // The top bar is a dark fade while it sits over the hero art; once the hero has scrolled away it
+  // takes the theme's own background, so the Light theme gets a light bar (and readable wordmark).
+  const [barSolid, setBarSolid] = useState(false);
+  const onScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const solid = e.currentTarget.scrollTop > HERO_SCROLL_PX;
+    setBarSolid(prev => (prev === solid ? prev : solid));
+  };
+
   const onTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     pullStart.current = e.currentTarget.scrollTop <= 0 && !refreshing ? e.touches[0].clientY : null;
   };
@@ -190,6 +200,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       onTouchMove={onTouchMove}
       onTouchEnd={onTouchEnd}
       onTouchCancel={onTouchEnd}
+      onScroll={onScroll}
     >
       <div
         className={`ptr-indicator${refreshing ? ' spinning' : ''}`}
@@ -209,16 +220,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           zIndex: 40,
           // Gradient only, no blur (same bar as CineStream): a blurred sticky bar re-renders the
           // whole feed under it on every scroll frame.
-          background: 'linear-gradient(180deg, rgba(9,9,15,0.94) 0%, rgba(9,9,15,0.72) 70%, transparent 100%)',
+          background: barSolid ? 'rgba(var(--bg-main-rgb), 0.96)' : 'linear-gradient(180deg, rgba(9,9,15,0.94) 0%, rgba(9,9,15,0.72) 70%, transparent 100%)',
+          boxShadow: barSolid ? '0 1px 0 var(--border-subtle)' : 'none',
           padding: 'calc(var(--safe-top) + 12px) 20px 8px 20px',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between'
         }}
       >
-        <span style={{ fontSize: '24px', fontWeight: 900, letterSpacing: '-0.8px', textShadow: '0 2px 14px rgba(0,0,0,0.7)', userSelect: 'none' }}>
+        <span style={{ fontSize: '24px', fontWeight: 900, letterSpacing: '-0.8px', textShadow: barSolid ? 'none' : '0 2px 14px rgba(0,0,0,0.7)', userSelect: 'none' }}>
           <span style={{ color: '#ff2d3b' }}>ANI</span>
-          <span style={{ color: '#ffffff' }}>STREAM</span>
+          <span style={{ color: barSolid ? 'var(--text-primary)' : '#ffffff' }}>STREAM</span>
         </span>
 
         {/* Sits on the hero banner image, so it keeps the dark look regardless
@@ -226,14 +238,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <button
             onClick={() => { hapticLight(); setPickerOpen(true); }}
-            className="interactive glass-pill-dark"
+            className={`interactive ${barSolid ? 'glass-pill' : 'glass-pill-dark'}`}
             style={{
               padding: '8px 14px',
               borderRadius: 'var(--radius-pill)',
               display: 'flex',
               alignItems: 'center',
               gap: '6px',
-              color: '#fff',
+              color: barSolid ? 'var(--text-primary)' : '#fff',
               fontSize: '13px',
               fontWeight: 600,
               boxShadow: '0 4px 14px rgba(0,0,0,0.35)'
