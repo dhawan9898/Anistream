@@ -35,9 +35,21 @@ import {
   DEFAULT_PREFERENCES,
   saveTitlePreferredMode,
   type UserPreferences,
+  getWatchHistory,
   type WatchHistoryItem
 } from './services/historyService';
 import { getTheme, getStoredThemeSync, setTheme as persistTheme, THEME_META_COLORS, type ThemeMode } from './services/themeService';
+import { GenreOnboarding } from 'streamkit/ui/GenreOnboarding.tsx';
+import { markOnboardingDone, onboardingDone, setPickedGenres } from 'streamkit/core/onboarding.ts';
+import { PICKED_GENRES_KEY } from './services/suggestionPrefs';
+import { DEFAULT_GENRES } from './providers/catalogService';
+
+// Genres offered on first launch (the ones with home rails and broad catalogues).
+const ONBOARDING_GENRE_SLUGS = ['action', 'adventure', 'comedy', 'drama', 'fantasy', 'romance', 'isekai', 'slice-of-life', 'sci-fi', 'mystery', 'horror', 'sports', 'supernatural', 'shounen'];
+const ONBOARDING_GENRES = ONBOARDING_GENRE_SLUGS
+  .map(slug => DEFAULT_GENRES.find(g => g.slug === slug))
+  .filter((g): g is (typeof DEFAULT_GENRES)[number] => !!g)
+  .map(g => ({ id: g.slug, label: g.name }));
 
 // The web player (and hls.js, the largest dependency) is only needed once
 // something actually plays in the browser - on Android the native
@@ -247,6 +259,18 @@ export const App: React.FC = () => {
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
   const [showUpdateBanner, setShowUpdateBanner] = useState(true);
   const [showWhatsNew, setShowWhatsNew] = useState(false);
+  // First launch with no history: ask which genres the viewer likes (skippable, asked once).
+  const [askGenres, setAskGenres] = useState(false);
+  useEffect(() => {
+    if (onboardingDone(PICKED_GENRES_KEY)) return;
+    let cancelled = false;
+    getWatchHistory().then(list => {
+      if (cancelled) return;
+      if (list.length > 0) markOnboardingDone(PICKED_GENRES_KEY);
+      else setAskGenres(true);
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
   const [whatsNewNotes, setWhatsNewNotes] = useState<string | null>(null);
   const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '10.15.0';
 
@@ -978,6 +1002,17 @@ export const App: React.FC = () => {
       />
 
       {/* What's new dialog once after update */}
+      <GenreOnboarding
+        open={askGenres && !showWhatsNew}
+        appName="AniStream"
+        genres={ONBOARDING_GENRES}
+        onDone={picked => {
+          if (picked.length > 0) setPickedGenres(PICKED_GENRES_KEY, picked);
+          markOnboardingDone(PICKED_GENRES_KEY);
+          setAskGenres(false);
+        }}
+      />
+
       {showWhatsNew && (
         <div
           className="whats-new-scrim"

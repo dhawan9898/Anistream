@@ -435,3 +435,13 @@ input:focus-visible {
     animation-iteration-count: infinite !important;
   }
 }
+
+/* Settings -> Reduce motion (core/motion.ts): animations and transitions end at once. */
+:root[data-motion="reduced"] *,
+:root[data-motion="reduced"] *::before,
+:root[data-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}

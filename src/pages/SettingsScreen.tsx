@@ -4,8 +4,11 @@ import React, { useEffect, useState, useRef } from 'react';
 import {
   PlayCircle, SkipForward, Rewind, Captions,
   Info, Bookmark, Clock, Loader2, Vibrate, Droplets,
-  RefreshCw, DownloadCloud, Bug, Upload, Download, ChevronRight
+  RefreshCw, DownloadCloud, Bug, Upload, Download, ChevronRight, Wind, ThumbsDown
 } from 'lucide-react';
+import { getReduceMotion, setReduceMotion } from 'streamkit/core/motion.ts';
+import { clearDismissed, getDismissed } from 'streamkit/core/dismissed.ts';
+import { NOT_INTERESTED_KEY } from '../services/suggestionPrefs';
 import { checkForUpdate, installUpdate } from '../services/updateService';
 import { SettingsSection, SettingsRow, ChoiceRow, Switch, RowValue, SettingsNote, UpdateRows } from 'streamkit/ui/Settings.tsx';
 import {
@@ -53,6 +56,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
   const [bookmarkCount, setBookmarkCount] = useState<number>(0);
   const [haptics, setHaptics] = useState(getHapticSettings);
   const [glassClear, setGlassClear] = useState(() => getGlassStyle() === 'clear');
+  const [reduceMotion, setReduceMotionState] = useState(getReduceMotion);
+  const [notInterested, setNotInterested] = useState(() => getDismissed(NOT_INTERESTED_KEY).size);
   const [clearing, setClearing] = useState<boolean>(false);
   const [confirmingClearHistory, setConfirmingClearHistory] = useState<boolean>(false);
   const [confirmingClearBookmarks, setConfirmingClearBookmarks] = useState<boolean>(false);
@@ -185,6 +190,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
             onClick={toggle(glassClear, () => { const next = !glassClear; setGlassClear(next); setGlassStyle(next ? 'clear' : 'frosted'); })}
             trailing={<Switch on={glassClear} label="Transparent Glass" />}
           />
+          <SettingsRow
+            icon={<Wind size={18} />}
+            title="Reduce Motion"
+            hint="Screens and buttons change without animating"
+            onClick={toggle(reduceMotion, () => { const next = !reduceMotion; setReduceMotionState(next); setReduceMotion(next); })}
+            trailing={<Switch on={reduceMotion} label="Reduce Motion" />}
+          />
         </SettingsSection>
 
         <SettingsSection title="Playback">
@@ -289,6 +301,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
             hint="Restore from a saved backup file"
             onClick={() => { hapticSelection(); fileInputRef.current?.click(); }}
             trailing={<ChevronRight size={16} color="var(--text-muted)" />}
+          />
+          <SettingsRow
+            icon={<ThumbsDown size={18} />}
+            title="Not Interested"
+            hint="Titles you asked never to be suggested; clear to see them again"
+            disabled={notInterested === 0}
+            onClick={() => { hapticSelection(); clearDismissed(NOT_INTERESTED_KEY); setNotInterested(0); }}
+            trailing={<RowValue>{notInterested === 0 ? 'None' : `${notInterested} · Clear`}</RowValue>}
           />
           <SettingsRow
             danger

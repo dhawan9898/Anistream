@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useSyncExternalStore } from 'react';
 import { Play, ChevronRight, ChevronDown, RefreshCw } from 'lucide-react';
 import { getTrendingAnime, refreshBrowsePages, type AnimeItem } from '../providers/aniCliCore';
 import { getWatchHistory, isEpisodeFinished, subscribeLibraryChanges, type WatchHistoryItem } from '../services/historyService';
@@ -6,6 +6,9 @@ import { FadeImage } from 'streamkit/ui/FadeImage.tsx';
 import { clearGenrePages, DEFAULT_GENRES, getAnimeByGenre, getAnimeDetails, getGenres, type Genre } from '../providers/catalogService';
 import { blendRecommendations } from 'streamkit/core/recommend.ts';
 import { genreAffinity, historyEngagement, strongestSeeds } from '../services/forYou';
+import { dismissedVersion, getDismissed, subscribeDismissed } from 'streamkit/core/dismissed.ts';
+import { getPickedGenres, PICKED_GENRES_EVENT } from 'streamkit/core/onboarding.ts';
+import { NOT_INTERESTED_KEY, PICKED_GENRES_KEY } from '../services/suggestionPrefs';
 import { PosterCard } from '../components/PosterCard';
 import { GenrePicker } from '../components/GenrePicker';
 import { HeroCarousel } from '../components/HeroCarousel';
@@ -236,7 +239,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       const because = recent && becauseItems.length >= 4 ? { title: recent.animeTitle, items: becauseItems.slice(0, 15) } : undefined;
       const picks = blendRecommendations(
         lists.filter(l => l.seed.item.animeId !== recent?.animeId || !because).map(l => ({ weight: l.seed.weight, items: l.details.suggestions })),
-        { keyOf: a => a.id, exclude: new Set([...watched, ...(because?.items.map(a => a.id) ?? [])]), limit: 18 }
+        { keyOf: a => a.id, exclude: new Set([...watched, ...getDismissed(NOT_INTERESTED_KEY), ...(because?.items.map(a => a.id) ?? [])]), limit: 24 }
       );
       setForYou({
         because,
@@ -248,14 +251,33 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [historyKey, paused, refreshKey]);
 
+  // "Not interested" titles leave the personal rails at once (and stay out).
+  const dismissedTick = useSyncExternalStore(subscribeDismissed, dismissedVersion);
+  const shownForYou = useMemo(() => {
+    const out = getDismissed(NOT_INTERESTED_KEY);
+    const because = forYou.because ? { ...forYou.because, items: forYou.because.items.filter(a => !out.has(a.id)) } : undefined;
+    return { because: because && because.items.length >= 4 ? because : undefined, picks: forYou.picks.filter(a => !out.has(a.id)) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [forYou, dismissedTick]);
+
   // The viewer's favourite genres lead the genre rails ("Because You Like ..."), then the usual ones.
+  // Before there is any history, the genres picked on first launch stand in.
+  const [picked, setPicked] = useState<string[]>(() => getPickedGenres(PICKED_GENRES_KEY));
+  useEffect(() => {
+    const onPick = () => setPicked(getPickedGenres(PICKED_GENRES_KEY));
+    window.addEventListener(PICKED_GENRES_EVENT, onPick);
+    return () => window.removeEventListener(PICKED_GENRES_EVENT, onPick);
+  }, []);
   const genreRails = useMemo(() => {
-    const favourite = forYou.topGenres
+    const names = forYou.topGenres.length > 0
+      ? forYou.topGenres
+      : picked.map(slug => DEFAULT_GENRES.find(g => g.slug === slug)?.name ?? '');
+    const favourite = names
       .map(name => DEFAULT_GENRES.find(g => g.name.toLowerCase() === name.toLowerCase()))
       .filter((g): g is Genre => !!g);
     const rest = rowGenres.filter(g => !favourite.some(f => f.slug === g.slug));
     return [...favourite.map(g => ({ genre: g, title: `Because You Like ${g.name}` })), ...rest.map(g => ({ genre: g, title: undefined }))].slice(0, 7);
-  }, [forYou.topGenres, rowGenres]);
+  }, [forYou.topGenres, rowGenres, picked]);
 
   return (
     <div
@@ -454,10 +476,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </div>
       )}
 
-      {forYou.because && (
-        <PersonalRail title={`Because You Watched ${forYou.because.title}`} items={forYou.because.items} onSelectAnime={onSelectAnime} />
+      {shownForYou.because && (
+        <PersonalRail title={`Because You Watched ${shownForYou.because.title}`} items={shownForYou.because.items} onSelectAnime={onSelectAnime} />
       )}
-      {forYou.picks.length > 0 && <PersonalRail title="Top Picks for You" items={forYou.picks} onSelectAnime={onSelectAnime} />}
+      {shownForYou.picks.length >= 4 && <PersonalRail title="Top Picks for You" items={shownForYou.picks} onSelectAnime={onSelectAnime} />}
 
       {/* Genre rails */}
       {genreRails.map(({ genre, title }) => (
