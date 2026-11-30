@@ -201,7 +201,10 @@ async function loadPersisted(
   key: string,
   ttlMs: number,
   persist: boolean,
-  load: () => Promise<string>
+  load: () => Promise<string>,
+  // False for an answer that is not worth keeping (an empty episode list from a site hiccup): it is
+  // not saved, and a saved copy, when there is one, is served instead.
+  worthKeeping: (value: string) => boolean = () => true
 ): Promise<string> {
   const saved = persist ? await readPersisted(key) : null;
   if (saved && Date.now() - saved.savedAt < ttlMs && saved.savedAt >= browseRefreshedAt) return saved.value;
@@ -210,6 +213,10 @@ async function loadPersisted(
   if (saved && isOffline() && Date.now() - saved.savedAt < MAX_STALE_MS) return saved.value;
   try {
     const fresh = await load();
+    if (!worthKeeping(fresh)) {
+      if (saved && worthKeeping(saved.value) && Date.now() - saved.savedAt < MAX_STALE_MS) return saved.value;
+      return fresh;
+    }
     if (persist) writePersisted(key, fresh);
     return fresh;
   } catch (err) {
@@ -376,11 +383,18 @@ export function sitePathOf(href: string): string {
 export function getEpisodes(animeId: string): Promise<EpisodeItem[]> {
   const normId = animeId.includes("-") ? (animeId.split("-").pop() || animeId) : animeId;
   const cacheKey = `episodes:${normId}`;
-  return cached(cacheKey, EPISODE_LIST_TTL_MS, async () => {
+  const pending = cached(cacheKey, EPISODE_LIST_TTL_MS, async () => {
     const json = await loadPersisted(cacheKey, EPISODE_LIST_TTL_MS, true,
-      async () => JSON.stringify(await loadEpisodes(animeId)));
+      async () => JSON.stringify(await loadEpisodes(animeId)),
+      value => value !== '[]');
     return parseEpisodeList(json);
   });
+  // An empty list (an upcoming title, or the site answering nothing for a moment) is not kept for the
+  // cache's ten minutes: the next visit asks again instead of showing "no episodes" until then.
+  pending.then(list => {
+    if (list.length === 0 && responseCache.get(cacheKey)?.value === pending) responseCache.delete(cacheKey);
+  }, () => undefined);
+  return pending;
 }
 
 // A saved episode list is read back from disk: a damaged copy must not reach the screens, which
@@ -422,10 +436,12 @@ async function loadEpisodes(animeId: string): Promise<EpisodeItem[]> {
     throw new Error(`Episodes fetch failed with HTTP ${res.status}`);
   }
 
-  const data = await res.json();
-  if (!data.html) return [];
+  // A firewall or error page instead of JSON is a failure, not "this title has no episodes".
+  const data = await res.json().catch(() => null) as { html?: unknown } | null;
+  if (!data || typeof data !== 'object') throw new Error('Episodes fetch returned an unexpected answer');
+  if (typeof data.html !== 'string' || !data.html) return [];
 
-  const doc = parseHtml(String(data.html));
+  const doc = parseHtml(data.html);
   const epItems = doc.querySelectorAll(".ep-item");
   const episodes: EpisodeItem[] = [];
 
@@ -438,7 +454,19 @@ async function loadEpisodes(animeId: string): Promise<EpisodeItem[]> {
     }
   });
 
-  return episodes.sort((a, b) => parseFloat(a.number) - parseFloat(b.number));
+  return sortEpisodes(episodes);
+}
+
+/**
+ * Episodes in number order. Entries without a number ("SP", "OVA") keep their place after the
+ * numbered ones: comparing NaN made the order depend on the engine's sort, so lists came out mixed.
+ */
+export function sortEpisodes(episodes: EpisodeItem[]): EpisodeItem[] {
+  const num = (e: EpisodeItem) => { const n = parseFloat(e.number); return Number.isFinite(n) ? n : Number.POSITIVE_INFINITY; };
+  return episodes
+    .map((e, i) => ({ e, i, n: num(e) }))
+    .sort((a, b) => (a.n === b.n ? a.i - b.i : a.n - b.n))
+    .map(x => x.e);
 }
 
 export async function decryptToken(enc: string): Promise<string> {
@@ -519,10 +547,10 @@ export async function getEpisodeStream(
     if (!isDataId) {
       let numericAnimeId = (animeId || animeTitleOrId).includes("-") ? (animeId || animeTitleOrId).split("-").pop() : "";
       if (!numericAnimeId || !/^\d+$/.test(numericAnimeId)) {
-        const found = await searchAnime(animeTitleOrId);
-        if (found.length > 0) {
-          numericAnimeId = found[0].id.split("-").pop() || "";
-        }
+        // Only the very same title counts: the first search result can be a different show
+        // (a sequel, a spin-off), which would play the wrong episode.
+        const same = pickSameTitle(await searchAnime(animeTitleOrId), animeTitleOrId);
+        numericAnimeId = same?.id.split("-").pop() || "";
       }
       if (numericAnimeId && /^\d+$/.test(numericAnimeId)) {
         const list = await getEpisodes(numericAnimeId);
@@ -532,6 +560,11 @@ export async function getEpisodeStream(
         if (match && match.id) {
           targetEpisodeId = match.id;
         }
+      }
+      // Still an episode number, not the site's episode id: asking the servers endpoint with it
+      // would return whatever episode of whatever show has that id.
+      if (!/^\d{4,}$/.test(targetEpisodeId)) {
+        throw new SourceUnavailableError(`Episode ${episodeIdOrNumber} could not be found for this title`);
       }
     }
 
@@ -562,6 +595,14 @@ export async function getEpisodeStream(
   // clip) - the caller shows an error with Retry instead.
   console.error(`[aniCliCore] All stream sources failed for "${animeTitleOrId}" ep ${episodeIdOrNumber} (${mode})`);
   throw new SourceUnavailableError(`No ${mode} server could play episode ${episodeIdOrNumber}`);
+}
+
+/** The search result that is the same title as `query` (slug or name), never just the first one. */
+export function pickSameTitle(results: AnimeItem[], query: string): AnimeItem | undefined {
+  const norm = (s: string) => s.toLowerCase().replace(/-[0-9]+$/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const want = norm(query);
+  if (!want) return undefined;
+  return results.find(r => norm(r.id) === want) ?? results.find(r => norm(r.title) === want);
 }
 
 // Thrown when no server can serve an episode right now.
@@ -772,7 +813,12 @@ function sourceFrom(
   intro: SkipRange | undefined,
   outro: SkipRange | undefined,
   spriteVtt: string | undefined
-): StreamSource {
+): StreamSource | null {
+  // The address comes from a third-party page: relative ones are resolved against the embed, and
+  // anything but a web address (javascript:, data:, garbage) is not a stream.
+  const streamUrl = toWebUrl(rawStreamUrl, embedOrigin + '/');
+  if (!streamUrl) return null;
+  rawStreamUrl = streamUrl;
   const subtitles = parseSubtitleTracks(tracks);
   return {
     streamUrl: rawStreamUrl,
@@ -791,4 +837,16 @@ function sourceFrom(
     intro,
     outro
   };
+}
+
+/** `raw` as an absolute http(s) address (relative ones resolved against `base`), else null. */
+export function toWebUrl(raw: string, base: string): string | null {
+  const text = raw.trim();
+  if (!text) return null;
+  try {
+    const u = new URL(text, base);
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : null;
+  } catch {
+    return null;
+  }
 }
