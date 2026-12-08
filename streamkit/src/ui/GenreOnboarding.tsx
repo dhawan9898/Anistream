@@ -21,13 +21,13 @@ export const GenreOnboarding: React.FC<GenreOnboardingProps> = ({ open, appName,
   if (!open) return null;
   const toggle = (id: string) => setPicked(p => (p.includes(id) ? p.filter(x => x !== id) : p.length >= MAX_PICKS ? p : [...p, id]));
   return (
-    <div style={{ position: 'fixed', inset: 0, zIndex: 300, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
+    <div className="onboarding-scrim" style={{ position: 'fixed', inset: 0, zIndex: 300, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
       <div
         ref={ref}
         role="dialog"
         aria-modal="true"
         aria-labelledby="onboarding-title"
-        className="animate-fade-in"
+        className="animate-fade-in onboarding-sheet"
         style={{
           width: '100%', maxWidth: '520px', maxHeight: '86vh', overflowY: 'auto',
           background: 'var(--bg-surface)', borderTop: '1px solid var(--border-subtle)',

@@ -821,3 +821,14 @@ body {
 }
 
 .ptr-indicator.spinning svg { animation: spin 0.8s linear infinite; }
+
+/* ---- Wide screens: sheets become centered dialogs, not bottom-pinned strips ---- */
+@media (min-width: 700px) {
+  .onboarding-scrim { align-items: center !important; padding: 24px; }
+  .onboarding-sheet {
+    border: 1px solid var(--border-subtle) !important;
+    border-radius: var(--radius-xl) !important;
+    padding-bottom: 24px !important;
+    max-height: 88vh !important;
+  }
+}

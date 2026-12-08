@@ -900,9 +900,9 @@ export const App: React.FC = () => {
 
   const tabPane = (tab: Tab, node: React.ReactNode) => (
     mountedTabs[tab] ? (
-      <div key={tab} className="tab-pane" data-active={currentTab === tab}>
+      <main key={tab} className="tab-pane" data-active={currentTab === tab} aria-hidden={currentTab !== tab}>
         <ScreenBoundary><Suspense fallback={null}>{node}</Suspense></ScreenBoundary>
-      </div>
+      </main>
     ) : null
   );
 
