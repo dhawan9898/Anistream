@@ -343,7 +343,7 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
   return (
     <div className="screen-scroll" style={{ paddingBottom: '40px', position: 'relative' }}>
       {/* Backdrop */}
-      <div style={{ position: 'relative', width: '100%', height: '280px' }}>
+      <div style={{ position: 'relative', width: '100%', height: 'clamp(250px, 36vh, 380px)' }}>
         <FadeImage
           src={shown.banner || shown.poster}
           alt=""

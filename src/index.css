@@ -832,3 +832,18 @@ body {
     max-height: 88vh !important;
   }
 }
+
+/* ---- Visual polish ---- */
+:root, :root[data-theme="dark"], :root[data-theme="obsidian"], :root[data-theme="slate"] { color-scheme: dark; }
+:root[data-theme="light"] { color-scheme: light; }
+
+/* Balanced headings: no orphaned last word on titles that wrap. */
+h1, h2, h3 { text-wrap: balance; }
+p { text-wrap: pretty; }
+
+/* Rails settle on a poster edge after a swipe instead of stopping mid-card. */
+.rail { scroll-snap-type: x proximity; scroll-padding-inline: 20px; }
+.rail > * { scroll-snap-align: start; }
+
+/* Keyboard focus on cards follows their rounded shape. */
+.card-bouncy:focus-visible { outline-offset: 3px; border-radius: var(--radius-md); }
