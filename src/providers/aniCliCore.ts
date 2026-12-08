@@ -248,16 +248,23 @@ export function parseHtml(html: string): Document {
 
 export function decodeHtmlEntities(str: string): string {
   if (!str) return "";
-  return str
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#039;/g, "'")
-    .replace(/&apos;/g, "'")
-    .replace(/&#x27;/g, "'")
-    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+  const fromCode = (code: number, raw: string) => {
+    // An out-of-range reference (&#99999999;) would throw: leave it as written.
+    if (!Number.isInteger(code) || code < 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return raw;
+    return String.fromCodePoint(code);
+  };
+  // One pass, so "&amp;lt;" becomes "&lt;" (not "<"), and &#x1F600; keeps its surrogate pair.
+  return str.replace(/&(?:amp|lt|gt|quot|apos|#039|#x27|#(\d+)|#x([0-9a-fA-F]+));/g, (m, dec, hex) => {
+    if (dec !== undefined) return fromCode(Number(dec), m);
+    if (hex !== undefined) return fromCode(parseInt(hex, 16), m);
+    switch (m) {
+      case '&amp;': return '&';
+      case '&lt;': return '<';
+      case '&gt;': return '>';
+      case '&quot;': return '"';
+      default: return "'";
+    }
+  });
 }
 
 // Live search only - no curated/mock fallback. Throws on network failure.
