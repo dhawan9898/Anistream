@@ -19,6 +19,7 @@ import { getEpisodes } from '../providers/aniCliCore';
 import { getUpcomingAnime, type UpcomingAnime } from '../providers/catalogService';
 import { checkNewEpisodes, type EpisodeWatermark } from '../services/forYou';
 import { openPreview } from '../services/previewService';
+import { pressable } from '../components/pressable';
 
 // Genres that get their own rail on the home screen, Netflix-style.
 // Newest episode seen per show, for New Episodes (see checkNewEpisodes).
@@ -72,11 +73,12 @@ const GenreRow: React.FC<{
         <h2 style={{ fontSize: '17px', fontWeight: 700, color: 'var(--text-primary)' }}>{title ?? `${genre.name} Anime`}</h2>
         <button
           onClick={() => { hapticLight(); onSeeAll(); }}
+          aria-label={`See all ${title ?? `${genre.name} Anime`}`}
           className="interactive"
           style={{ background: 'none', border: 'none', color: 'var(--text-secondary)', fontSize: '13px', fontWeight: 600, display: 'flex', alignItems: 'center' }}
         >
           <span>See all</span>
-          <ChevronRight size={16} />
+          <ChevronRight size={16} aria-hidden="true" />
         </button>
       </div>
       <div className="rail" style={{ gap: '12px', padding: '0 20px 8px 20px' }}>
@@ -418,7 +420,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               return (
                 <div
                   key={`${item.animeId}-${item.episodeId}`}
-                  onClick={() => { hapticMedium(); onResumeEpisode(item); }}
+                  {...pressable(`Resume ${item.animeTitle}, episode ${item.episodeNumber}`, () => { hapticMedium(); onResumeEpisode(item); })}
                   className="interactive card-bouncy glass-panel"
                   style={{
                     flex: '0 0 214px',

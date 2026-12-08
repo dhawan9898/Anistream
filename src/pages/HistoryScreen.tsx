@@ -13,6 +13,7 @@ import { useDownloads } from '../services/useDownloads';
 import type { DownloadRecord } from '../services/downloadService';
 import { hapticLight, hapticMedium, hapticWarning, hapticSuccess } from '../services/hapticsService';
 import { EmptyState } from 'streamkit/ui/EmptyState.tsx';
+import { pressable } from '../components/pressable';
 
 interface HistoryScreenProps {
   // True while this tab is the visible one (tabs stay mounted when hidden).
@@ -186,7 +187,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
                 return (
                   <div
                     key={`${item.animeId}-${item.episodeId}`}
-                    onClick={() => { hapticMedium(); onPlayHistoryItem(item); }}
+                    {...pressable(`Play ${item.animeTitle}, episode ${item.episodeNumber}`, () => { hapticMedium(); onPlayHistoryItem(item); })}
                     className="interactive card-bouncy glass-panel"
                     style={{
                       borderRadius: 'var(--radius-md)',
@@ -269,7 +270,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
               {bookmarkedAnime.map((anime) => (
                 <div
                   key={anime.id}
-                  onClick={() => onSelectAnime(anime)}
+                  {...pressable(`Open ${anime.title}`, () => onSelectAnime(anime))}
                   className="interactive card-bouncy glass-panel"
                   style={{
                     borderRadius: 'var(--radius-md)',

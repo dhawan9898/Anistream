@@ -821,3 +821,29 @@ body {
 }
 
 .ptr-indicator.spinning svg { animation: spin 0.8s linear infinite; }
+
+/* ---- Wide screens: sheets become centered dialogs, not bottom-pinned strips ---- */
+@media (min-width: 700px) {
+  .onboarding-scrim { align-items: center !important; padding: 24px; }
+  .onboarding-sheet {
+    border: 1px solid var(--border-subtle) !important;
+    border-radius: var(--radius-xl) !important;
+    padding-bottom: 24px !important;
+    max-height: 88vh !important;
+  }
+}
+
+/* ---- Visual polish ---- */
+:root, :root[data-theme="dark"], :root[data-theme="obsidian"], :root[data-theme="slate"] { color-scheme: dark; }
+:root[data-theme="light"] { color-scheme: light; }
+
+/* Balanced headings: no orphaned last word on titles that wrap. */
+h1, h2, h3 { text-wrap: balance; }
+p { text-wrap: pretty; }
+
+/* Rails settle on a poster edge after a swipe instead of stopping mid-card. */
+.rail { scroll-snap-type: x proximity; scroll-padding-inline: 20px; }
+.rail > * { scroll-snap-align: start; }
+
+/* Keyboard focus on cards follows their rounded shape. */
+.card-bouncy:focus-visible { outline-offset: 3px; border-radius: var(--radius-md); }
