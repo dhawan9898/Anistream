@@ -187,7 +187,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
         <AccountAvatarButton />
       </div>
 
-      <div style={{ padding: '20px 16px' }}>
+      <div className="settings-body" style={{ padding: '20px 16px' }}>
         <SettingsSection title="Appearance">
           <ChoiceRow first title="Theme" options={THEME_OPTIONS} value={theme} onSelect={t => { hapticMedium(); onChangeTheme(t); }} />
           <SettingsRow

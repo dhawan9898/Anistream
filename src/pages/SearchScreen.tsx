@@ -228,7 +228,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
           <h2 style={{ fontSize: '18px', fontWeight: 800, color: 'var(--text-primary)', marginBottom: '14px', letterSpacing: '-0.3px' }}>
             Top Searches
           </h2>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <div className="top-search-list">
             {topSearches.length === 0 && topStatus === 'loading' && Array.from({ length: 6 }).map((_, i) => (
               <div key={i} className="skeleton" style={{ height: '72px', borderRadius: 'var(--radius-md)' }} />
             ))}
