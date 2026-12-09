@@ -1,4 +1,5 @@
 // playbackSession.ts - Pure helpers for an in-progress playback session.
+import { pickPreferredQuality } from 'streamkit/core/quality.ts';
 import type { AnimeItem, EpisodeItem, StreamSource } from '../providers/aniCliCore';
 import { saveWatchProgress, type UserPreferences } from './historyService';
 
@@ -31,7 +32,8 @@ export function saveSessionProgress(session: PlaybackSession, currentTime: numbe
 // Applies the "Default Quality" preference when the stream actually offers
 // more than one distinct rendition to choose from.
 export function applyPreferredQuality(source: StreamSource, prefs: UserPreferences): StreamSource {
-  const preferred = source.qualities?.find(q => q.quality === prefs.defaultQuality);
+  // By height, not by label: sources write "1080", "1080p" or "FHD" for the setting's "1080p".
+  const preferred = pickPreferredQuality(source.qualities, prefs.defaultQuality);
   if (preferred && preferred.url !== source.streamUrl) {
     return { ...source, streamUrl: preferred.url, quality: preferred.quality };
   }

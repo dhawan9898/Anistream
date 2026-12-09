@@ -12,7 +12,10 @@ public class MainActivity extends BridgeActivity {
         CrashLog.install(getApplicationContext(), "AniStream");
         registerPlugin(ExoPlayerPlugin.class);
         registerPlugin(DownloadsPlugin.class);
+        registerPlugin(CrossAppPlugin.class);
         super.onCreate(savedInstanceState);
+        // Opened from a link (MangaPill's "Watch the anime"): search for that title.
+        CrossAppPlugin.handleIntent(getIntent());
 
         // Keep the WebView's renderer at full priority (and, through
         // KeepAliveWebView, its page "visible"): the native player sits on
@@ -45,5 +48,19 @@ public class MainActivity extends BridgeActivity {
                         });
             }
         });
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        // Leaving for the home screen: the Continue watching widget shows the latest history.
+        ContinueWatchingWidget.refresh(this);
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        CrossAppPlugin.handleIntent(intent);
     }
 }

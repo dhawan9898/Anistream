@@ -2,7 +2,28 @@
 // bar and the selection lens follows the finger across the tabs; lifting
 // selects the tab under it. Keyboard / screen-reader activation (a click with
 // no pointer, detail 0) is handled separately.
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+
+// Tablets, TVs and desktop browsers: the bar becomes a rail on the left edge (more room for rows,
+// reachable with a remote's D-pad). <html data-nav="rail"> lets the screens make room for it.
+const RAIL_QUERY = '(min-width: 900px) and (min-aspect-ratio: 4/3)';
+
+function useRail(): boolean {
+  const query = () => { try { return !!window.matchMedia?.(RAIL_QUERY).matches; } catch { return false; } };
+  const [rail, setRail] = useState(query);
+  useEffect(() => {
+    let mq: MediaQueryList | undefined;
+    try { mq = window.matchMedia?.(RAIL_QUERY); } catch { mq = undefined; }
+    const update = () => setRail(!!mq?.matches);
+    mq?.addEventListener?.('change', update);
+    return () => mq?.removeEventListener?.('change', update);
+  }, []);
+  useEffect(() => {
+    if (rail) document.documentElement.setAttribute('data-nav', 'rail');
+    else document.documentElement.removeAttribute('data-nav');
+  }, [rail]);
+  return rail;
+}
 
 export interface DockTab<T extends string = string> {
   id: T;
@@ -25,11 +46,15 @@ interface DockProps<T extends string> {
 export function Dock<T extends string>({ tabs: TABS, currentTab, hidden, hasOverlay, onSelect, bottom }: DockProps<T>) {
   const dockRef = useRef<HTMLElement | null>(null);
   const [pressIdx, setPressIdx] = useState<number | null>(null);
+  const rail = useRail();
 
-  const tabIndexAt = (clientX: number) => {
+  // Which tab is under the finger: along the bar, or down the rail.
+  const tabIndexAt = (clientX: number, clientY = 0) => {
     const rect = dockRef.current?.getBoundingClientRect();
     if (!rect) return 0;
-    const ratio = (clientX - rect.left - 6) / Math.max(1, rect.width - 12);
+    const ratio = rail
+      ? (clientY - rect.top - 6) / Math.max(1, rect.height - 12)
+      : (clientX - rect.left - 6) / Math.max(1, rect.width - 12);
     return Math.max(0, Math.min(TABS.length - 1, Math.floor(ratio * TABS.length)));
   };
 
@@ -37,18 +62,19 @@ export function Dock<T extends string>({ tabs: TABS, currentTab, hidden, hasOver
   const shouldSwitch = (tab: T) => tab !== currentTab || hasOverlay;
 
   return (
-    <div className={hidden ? 'dock-wrap hidden' : 'dock-wrap'} style={bottom ? { bottom } : undefined} aria-hidden={hidden}>
+    <div className={`dock-wrap${hidden ? ' hidden' : ''}${rail ? ' rail' : ''}`} style={bottom && !rail ? { bottom } : undefined} aria-hidden={hidden}>
       <nav
         ref={dockRef}
         className="glass-dock"
         aria-label="Main"
+        aria-orientation={rail ? 'vertical' : 'horizontal'}
         data-pressed={pressIdx !== null}
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId);
-          setPressIdx(tabIndexAt(e.clientX));
+          setPressIdx(tabIndexAt(e.clientX, e.clientY));
         }}
         onPointerMove={(e) => {
-          if (pressIdx !== null) setPressIdx(tabIndexAt(e.clientX));
+          if (pressIdx !== null) setPressIdx(tabIndexAt(e.clientX, e.clientY));
         }}
         onPointerUp={() => {
           if (pressIdx === null) return;
@@ -60,7 +86,10 @@ export function Dock<T extends string>({ tabs: TABS, currentTab, hidden, hasOver
       >
         <div
           className="dock-indicator"
-          style={{
+          style={rail ? {
+            height: `calc((100% - 12px) / ${TABS.length})`,
+            transform: `translateY(${(pressIdx ?? currentIdx) * 100}%)`
+          } : {
             width: `calc((100% - 12px) / ${TABS.length})`,
             transform: `translateX(${(pressIdx ?? currentIdx) * 100}%)`
           }}

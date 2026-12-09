@@ -159,9 +159,10 @@ export async function flush(keepalive = false): Promise<void> {
  */
 export function reportError(kind: ErrorKind, error: unknown, context?: Record<string, unknown>): void {
   try {
-    if (!config) return;
     const { message: raw, stack } = describe(error);
     const message = clip(scrubUrls(raw || 'Unknown error'), 2000);
+    rememberProblem(kind, message);
+    if (!config) return;
     const fingerprint = fingerprintOf(kind, message, stack);
     const earlier = seen.get(fingerprint);
     if (earlier) {
@@ -193,6 +194,39 @@ export function reportError(kind: ErrorKind, error: unknown, context?: Record<st
   } catch {
     // reporting must never break the app
   }
+}
+
+// ---- Settings -> Recent problems: the last few failures, kept on the device only (already cleaned
+// of links and secrets like the reports), so the viewer can see what went wrong without logs.
+const RECENT_KEY = 'streamkit:recent-problems';
+const RECENT_MAX = 20;
+
+export interface RecentProblem { at: string; kind: string; message: string; count: number }
+
+function rememberProblem(kind: string, message: string): void {
+  try {
+    const list = recentProblems();
+    const same = list.find(p => p.kind === kind && p.message === message);
+    if (same) { same.count += 1; same.at = new Date().toISOString(); }
+    else list.unshift({ at: new Date().toISOString(), kind, message: clip(message, 300), count: 1 });
+    list.sort((a, b) => b.at.localeCompare(a.at));
+    localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, RECENT_MAX)));
+  } catch { /* best-effort */ }
+}
+
+/** Newest first. Never throws. */
+export function recentProblems(): RecentProblem[] {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
+    return Array.isArray(parsed)
+      ? parsed.filter((p): p is RecentProblem => !!p && typeof p.at === 'string' && typeof p.message === 'string' && typeof p.kind === 'string')
+        .map(p => ({ ...p, count: typeof p.count === 'number' ? p.count : 1 }))
+      : [];
+  } catch { return []; }
+}
+
+export function clearRecentProblems(): void {
+  try { localStorage.removeItem(RECENT_KEY); } catch { /* blocked */ }
 }
 
 /** Starts reporting: restores reports left from an earlier run and sends them. */

@@ -58,12 +58,15 @@ async function findTmdbShowId(anime: AnimeItem): Promise<number | null> {
   const hit = tmdbShowCache.get(anime.id);
   if (hit) return hit;
   const pending = (async () => {
-    const key = `tmdbShow:${anime.id}`;
+    // v2: earlier copies could hold a fuzzy first hit (see below).
+    const key = `tmdbShow2:${anime.id}`;
     const saved = await readPersistedJson<number | null>(key);
-    if (saved) return saved.value;
+    if (saved && typeof saved.value === 'number') return saved.value;
 
-    const query = encodeURIComponent(anime.title);
+    // Builds without a TMDB key: every request would be a 401 (and an error report) - skip TMDB.
     const apiKey = tmdbApiKey();
+    if (!apiKey) return null;
+    const query = encodeURIComponent(anime.title);
     const res = await request(`${TMDB}/search/tv?query=${query}&api_key=${apiKey}`, {}, { timeoutMs: 8000, retries: 1 });
     const json = (await res.json()) as { results?: { id: number; name?: string; original_name?: string }[] };
     const wanted = new Set([anime.title, ...(anime.altTitles || [])].map(norm).filter(Boolean));
@@ -75,9 +78,9 @@ async function findTmdbShowId(anime: AnimeItem): Promise<number | null> {
         return cand.id;
       }
     }
-    const first = json.results?.[0]?.id ?? null;
-    if (first) writePersistedJson(key, first);
-    return first;
+    // No show with this exact name: never the first fuzzy hit. "Show Season 2" finds "Show", and
+    // its season 1 episode titles and stills were shown for the second season's episodes.
+    return null;
   })().catch(() => null);
 
   tmdbShowCache.set(anime.id, pending);

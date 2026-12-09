@@ -101,3 +101,37 @@ test('caps concurrent requests', async () => {
   await Promise.all(Array.from({ length: 20 }, (_, i) => request(`https://x/p${i}`)));
   assert.ok(peak <= 6, `peak concurrency was ${peak}`);
 });
+
+test('request: a cancelled caller gets no further retries', async () => {
+  const controller = new AbortController();
+  globalThis.fetch = ((url: string) => {
+    calls.push(String(url));
+    controller.abort(); // the screen goes away while the first attempt is out
+    return Promise.resolve(new Response('', { status: 503, headers: { 'Retry-After': '0' } }));
+  }) as typeof fetch;
+  await assert.rejects(request('https://x.test/cancel', { signal: controller.signal }, { retries: 2 }), (err: Error) => err.name === 'AbortError');
+  assert.equal(calls.length, 1);
+});
+
+test('getText: a request with its own signal is not shared with other callers', async () => {
+  script = [{ status: 200, body: 'one' }, { status: 200, body: 'two' }];
+  const controller = new AbortController();
+  const [a, b] = await Promise.all([
+    getText('https://x.test/signal', { signal: controller.signal }),
+    getText('https://x.test/signal')
+  ]);
+  assert.equal(calls.length, 2);
+  assert.deepEqual([a, b].sort(), ['one', 'two']);
+});
+
+test('request: never more than six requests run at once', async () => {
+  let running = 0;
+  let peak = 0;
+  globalThis.fetch = (() => {
+    running++;
+    peak = Math.max(peak, running);
+    return new Promise<Response>(resolve => setTimeout(() => { running--; resolve(new Response('ok')); }, 5));
+  }) as typeof fetch;
+  await Promise.all(Array.from({ length: 20 }, (_, i) => request(`https://x.test/slot/${i}`)));
+  assert.ok(peak <= 6, `peak ${peak}`);
+});
