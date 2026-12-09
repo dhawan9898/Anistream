@@ -12,7 +12,8 @@
     "check-version": "node scripts/check-version.mjs",
     "sync-native": "node streamkit/android/sync-native.mjs --package com.anicli.stream --java android/app/src/main/java/com/anicli/stream --res android/app/src/main/res",
     "check-native": "node streamkit/android/sync-native.mjs --package com.anicli.stream --java android/app/src/main/java/com/anicli/stream --res android/app/src/main/res --check true",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "e2e": "node scripts/e2e.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^8.5.2",
@@ -32,6 +33,7 @@
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.7",
     "@vitejs/plugin-react": "^6.1.1",
+    "linkedom": "^0.18.15",
     "oxlint": "^1.81.0",
     "tsx": "^4.23.15",
     "typescript": "~6.0.2",
