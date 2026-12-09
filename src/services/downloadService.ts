@@ -9,6 +9,7 @@ import { resolveStream } from '../providers/streamResolver';
 import type { AnimeItem, EpisodeItem, StreamSource, SubtitleTrack, SkipRange } from '../providers/aniCliCore';
 import { getUserPreferences } from './historyService';
 import { cacheRead, cacheWrite, idbDelete, idbGetAll, idbPut } from './offlineStore';
+import { fetchTimed } from 'streamkit/core/http.ts';
 
 export type DownloadState = 'queued' | 'downloading' | 'completed' | 'failed' | 'stopped';
 
@@ -76,7 +77,8 @@ function apply(event: DownloadChangedEvent) {
 export function initDownloads(): Promise<void> {
   if (ready) return ready;
   ready = (async () => {
-    const saved = await idbGetAll<DownloadRecord>('downloads');
+    // Rows from disk: one with a missing title or episode would crash every screen listing them.
+    const saved = (await idbGetAll<DownloadRecord>('downloads')).filter(isDownloadRecord);
     records = new Map(saved.map(r => [r.id, r]));
     publish();
     if (!downloadsSupported()) return;
@@ -101,6 +103,14 @@ export function initDownloads(): Promise<void> {
     }
   })();
   return ready;
+}
+
+export function isDownloadRecord(r: unknown): r is DownloadRecord {
+  const d = r as Partial<DownloadRecord> | null;
+  return !!d && typeof d.id === 'string' && !!d.anime && typeof d.anime.id === 'string'
+    && typeof d.anime.title === 'string' && !!d.episode && typeof d.episode.id === 'string'
+    && typeof d.episode.number === 'string' && (d.mode === 'sub' || d.mode === 'dub')
+    && typeof d.state === 'string' && Array.isArray(d.subtitles ?? []);
 }
 
 // ------------------------------------------------------------------ queries
@@ -145,8 +155,11 @@ async function savePoster(anime: AnimeItem): Promise<void> {
   const key = `poster:${anime.id}`;
   if (!anime.poster || await cacheRead(key)) return;
   try {
-    const blob = await (await fetch(anime.poster)).blob();
-    if (blob.size > 600_000) return;
+    // Timed: a stalled image server must not hold the download's last step open.
+    const res = await fetchTimed(anime.poster, undefined, 10_000);
+    if (!res.ok) return;
+    const blob = await res.blob();
+    if (blob.size > 600_000 || blob.type.startsWith('text/')) return; // an error page, not art
     const dataUrl = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result));
@@ -228,6 +241,30 @@ export async function startDownload(anime: AnimeItem, episode: EpisodeItem, mode
     publish();
     throw err;
   }
+}
+
+/**
+ * Downloads several episodes (a season, or the range shown), one after another: each needs its
+ * stream resolved on the site first, and asking for twenty at once is how a site starts refusing.
+ * Episodes already downloaded or on their way are skipped. Resolves once all were handed over.
+ */
+export async function downloadEpisodes(anime: AnimeItem, episodes: EpisodeItem[], mode: 'sub' | 'dub', onProgress?: (done: number, total: number) => void): Promise<void> {
+  const todo = episodes.filter(ep => {
+    const r = records.get(downloadId(anime.id, ep.id, mode));
+    return !r || r.state === 'failed' || r.state === 'stopped';
+  }).slice(0, 50);
+  for (let i = 0; i < todo.length; i++) {
+    try { await startDownload(anime, todo[i], mode); } catch (err) { console.warn('[downloads] could not start', todo[i].number, err); }
+    onProgress?.(i + 1, todo.length);
+  }
+}
+
+/** How many of `episodes` still need downloading (not done, queued or in progress). */
+export function episodesToDownload(animeId: string, episodes: EpisodeItem[], mode: 'sub' | 'dub'): number {
+  return episodes.filter(ep => {
+    const r = records.get(downloadId(animeId, ep.id, mode));
+    return !r || r.state === 'failed' || r.state === 'stopped';
+  }).length;
 }
 
 export async function removeDownload(id: string): Promise<void> {

@@ -2,6 +2,7 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useBackHandler } from 'streamkit/core/backStack.ts';
+import { useDialogFocus } from 'streamkit/ui/useDialogFocus.ts';
 import { User, X } from 'lucide-react';
 import { cloud } from '../services/cloudAccount.ts';
 import type { CloudStatus } from '../services/cloudSync.ts';
@@ -15,6 +16,8 @@ export const AccountAvatarButton: React.FC<{ size?: number; className?: string }
   useEffect(() => cloud.subscribe(setStatus), []);
   // Android back closes the panel first, as it does for every other panel in the app.
   useBackHandler(open, () => setOpen(false));
+  // Focus moves into the dialog, Tab stays in it, and it returns to the opener on close.
+  const dialogRef = useDialogFocus<HTMLDivElement>(open);
 
   if (!status.configured) return null;
 
@@ -38,7 +41,7 @@ export const AccountAvatarButton: React.FC<{ size?: number; className?: string }
           padding: 0,
           background: status.user ? 'linear-gradient(135deg, #e50914, #b81d24)' : undefined,
           border: status.user ? '1.5px solid rgba(255,255,255,0.4)' : undefined,
-          boxShadow: status.user ? '0 2px 8px rgba(229,9,20,0.4)' : undefined,
+          boxShadow: status.user ? '0 2px 8px var(--accent-shadow)' : undefined,
           flexShrink: 0
         }}
       >
@@ -54,6 +57,7 @@ export const AccountAvatarButton: React.FC<{ size?: number; className?: string }
           stuck to the top with its title and close button pushed off screen. */}
       {open && createPortal(
         <div
+          ref={dialogRef}
           role="dialog"
           aria-modal="true"
           style={{

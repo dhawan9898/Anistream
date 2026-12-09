@@ -45,7 +45,9 @@ export function createThemeStore<T extends string>(opts: ThemeStoreOptions<T>): 
     },
     async set(theme) {
       try { window.localStorage.setItem(opts.syncKey, theme); } catch { /* storage unavailable */ }
-      await Preferences.set({ key: opts.key, value: theme });
+      // Callers fire and forget: a failed native write must not become an unhandled rejection
+      // (the localStorage mirror above already holds the choice for the next start).
+      try { await Preferences.set({ key: opts.key, value: theme }); } catch { /* keep the mirror */ }
     },
     apply(theme, metaColors) {
       document.documentElement.setAttribute('data-theme', theme);

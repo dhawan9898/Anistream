@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Continue reading widget: the app dark surface colour with the shared corner radius. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#F217171A" />
+    <corners android:radius="22dp" />
+    <stroke android:width="1dp" android:color="#14FFFFFF" />
+</shape>

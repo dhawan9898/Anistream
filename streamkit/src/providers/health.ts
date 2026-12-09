@@ -82,12 +82,20 @@ export class LastGoodStore {
     if (keys.length > this.max) keys.slice(0, keys.length - this.max).forEach(k => delete this.map[k]);
     writeJson(this.store, this.storageKey, this.map);
   }
+
+  clear(): void {
+    for (const k of Object.keys(this.map)) delete this.map[k];
+    writeJson(this.store, this.storageKey, this.map);
+  }
 }
 
-function readJson<T>(store: KeyValueStore | undefined, key: string, fallback: T): T {
+// Both stores hold a plain object. A stored "null", array or number (an interrupted or foreign
+// write) used to come back as is, and the first lookup then threw a TypeError on every start.
+function readJson<T extends object>(store: KeyValueStore | undefined, key: string, fallback: T): T {
   try {
     const raw = store?.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as T) : fallback;
   } catch {
     return fallback;
   }
