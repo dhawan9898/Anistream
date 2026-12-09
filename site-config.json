@@ -1,3 +1,4 @@
 {
-  "host": "https://hianime.at"
+  "host": "https://hianime.at",
+  "disabledServers": []
 }

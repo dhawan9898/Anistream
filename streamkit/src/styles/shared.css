@@ -41,6 +41,11 @@ button { font-family: inherit; }
   overscroll-behavior-x: contain;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
+  /* Rails below the fold are not laid out or painted until scrolled near: a Home screen of 15+
+     rails of posters costs a fraction of the work on load. "auto" keeps each rail's last real
+     height once seen; the 220px is only the first guess. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
 }
 
 .rail::-webkit-scrollbar { display: none; }
@@ -417,3 +422,31 @@ input:focus-visible {
 }
 
 .fade-img.loaded { opacity: 1; }
+
+/* Reduce Motion (Android: Settings > Accessibility > Remove animations): slides, pops and
+   shimmers become instant; loading spinners keep turning, since they carry meaning. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .animate-spin {
+    animation-duration: 0.9s !important;
+    animation-iteration-count: infinite !important;
+  }
+}
+
+/* Settings -> Reduce motion (core/motion.ts): animations and transitions end at once. */
+:root[data-motion="reduced"] *,
+:root[data-motion="reduced"] *::before,
+:root[data-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}

@@ -131,8 +131,13 @@ async function findTv(anime: AnimeItem, key: string): Promise<number | null> {
   const wanted = new Set([anime.title, ...(anime.altTitles ?? [])].map(norm).filter(Boolean));
   const json = await tmdb<TmdbSearchTv>(`/search/tv?query=${encodeURIComponent(anime.title)}`, key);
   const candidates = (json.results ?? []).filter(r => (r.genre_ids ?? []).includes(16));
-  const exact = candidates.find(r => [r.name, r.original_name].some(n => n && wanted.has(norm(n))));
-  return (exact ?? candidates[0])?.id ?? null;
+  const names = (r: { name?: string; original_name?: string }) => [r.name, r.original_name].filter((n): n is string => !!n).map(norm);
+  const exact = candidates.find(r => names(r).some(n => wanted.has(n)));
+  if (exact) return exact.id ?? null;
+  // No exact name: only a show whose name contains (or is contained in) one of ours. TMDB's first
+  // animated result used to be taken, so a different show of similar length lent its arc names.
+  const close = candidates.find(r => names(r).some(n => n.length >= 4 && [...wanted].some(w => w.length >= 4 && (w.includes(n) || n.includes(w)))));
+  return close?.id ?? null;
 }
 
 const memory = new Map<string, Promise<StoryArc[]>>();

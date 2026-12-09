@@ -10,19 +10,19 @@ export interface SkipInterval {
   end: number;
 }
 
+import { fetchTimed } from 'streamkit/core/http.ts';
+import { trimOldest } from './boundedCache.ts';
+
 const FETCH_TIMEOUT_MS = 6000;
 
 // Title -> MAL id (or null if not found), so a multi-episode binge only
 // pays for the MAL lookup once.
 const malIdCache = new Map<string, number | null>();
 
-// Promise.race rather than an AbortSignal: the native (CapacitorHttp) fetch
-// doesn't honor signals.
+// fetchTimed races a timer (the native CapacitorHttp fetch ignores abort signals) and, unlike the
+// bare race used before, clears it, so every lookup no longer left a 6 s timer behind.
 function fetchWithTimeout(url: string): Promise<Response> {
-  return Promise.race([
-    fetch(url),
-    new Promise<Response>((_, reject) => setTimeout(() => reject(new Error('timed out')), FETCH_TIMEOUT_MS))
-  ]);
+  return fetchTimed(url, undefined, FETCH_TIMEOUT_MS);
 }
 
 export async function resolveMalId(title: string): Promise<number | null> {
@@ -35,6 +35,7 @@ export async function resolveMalId(title: string): Promise<number | null> {
     const data = await res.json();
     const malId: number | null = typeof data?.data?.[0]?.mal_id === 'number' ? data.data[0].mal_id : null;
     malIdCache.set(cacheKey, malId);
+    trimOldest(malIdCache, 300);
     return malId;
   } catch (err) {
     // Transient failure (timeout, Jikan's 429 rate limit, offline) - don't
@@ -94,6 +95,7 @@ export async function getEpisodeSkipIntervals(
     if (res.status === 404) {
       // AniSkip's "no timestamps for this episode" - a real answer, cache it.
       skipCache.set(cacheKey, none);
+      trimOldest(skipCache, 500);
       return none;
     }
     if (!res.ok) throw new Error(`AniSkip lookup failed (${res.status})`);
@@ -103,6 +105,7 @@ export async function getEpisodeSkipIntervals(
       ending: extractInterval(data, 'ed')
     };
     skipCache.set(cacheKey, result);
+    trimOldest(skipCache, 500);
     return result;
   } catch (err) {
     console.warn('[aniSkipService] Skip-time lookup failed:', err);
