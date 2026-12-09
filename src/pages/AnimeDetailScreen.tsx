@@ -465,7 +465,7 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
             <button
               onClick={handlePlay}
               disabled={!resolved || (episodes.length === 0 && !history)}
-              className="interactive"
+              className="interactive detail-play"
               style={{
                 width: '100%',
                 padding: '13px',
@@ -536,7 +536,7 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
 
 
         {/* Tabs - Apple segmented pill control */}
-        <div className="seg-track" style={{ marginBottom: '18px' }}>
+        <div className="seg-track detail-tabs" style={{ marginBottom: '18px' }}>
           {tabs.map(t => {
             const active = activeTab === t.id;
             return (

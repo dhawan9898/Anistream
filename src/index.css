@@ -847,3 +847,23 @@ p { text-wrap: pretty; }
 
 /* Keyboard focus on cards follows their rounded shape. */
 .card-bouncy:focus-visible { outline-offset: 3px; border-radius: var(--radius-md); }
+
+/* Rails inside a column-flex screen must keep their natural height; without this the
+   Search chip row was squeezed to a 20px sliver and its pills were clipped. */
+.rail { flex-shrink: 0; }
+
+/* Top Searches: a single full-width column looked stretched on tablets and desktops. */
+.top-search-list { display: grid; grid-template-columns: 1fr; gap: 10px; }
+@media (min-width: 720px) { .top-search-list { grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); } }
+
+/* Detail screen on wide windows: a 1300px Play bar and tab strip look stretched, so cap them. */
+@media (min-width: 900px) {
+  .detail-play { max-width: 420px; }
+  .detail-tabs { max-width: 560px; }
+  .hero-play { max-width: 280px; }
+}
+
+/* Settings: keep the rows a readable width on wide windows instead of spanning the whole screen. */
+@media (min-width: 900px) {
+  .settings-body { max-width: 760px; margin-left: 20px; }
+}

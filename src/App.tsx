@@ -803,6 +803,17 @@ export const App: React.FC = () => {
     return false;
   };
 
+  // Escape closes the topmost open layer (Categories, quick preview, account menu, player panels),
+  // the keyboard twin of the Android back gesture. Typing in a field keeps Escape for itself.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (handleLayerBack()) e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   useEffect(() => {
     const w = window as unknown as { __anistreamBack?: () => boolean };
     w.__anistreamBack = () => backStepRef.current();
