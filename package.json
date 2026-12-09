@@ -34,7 +34,7 @@
     "@types/react-dom": "^19.2.7",
     "@vitejs/plugin-react": "^6.1.1",
     "linkedom": "^0.18.15",
-    "oxlint": "^1.81.0",
+    "oxlint": "^1.96.0",
     "tsx": "^4.23.15",
     "typescript": "~6.0.2",
     "vite": "^8.3.0"
