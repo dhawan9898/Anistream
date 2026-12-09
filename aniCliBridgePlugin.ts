@@ -279,8 +279,17 @@ export function aniCliBridgePlugin(): Plugin {
           return;
         }
 
-        try {
-          const parsedTarget = new URL(targetUrl);
+        // Upstream CDNs redirect now and then; the redirect is followed here (a few hops, public
+        // hosts only), or the browser would get the 3xx itself and be blocked by CORS.
+        const proxyTo = (target: string, hops: number) => {
+          let parsedTarget: URL;
+          try {
+            parsedTarget = new URL(target);
+          } catch (err: any) {
+            res.statusCode = 400;
+            res.end('Invalid URL: ' + err.message);
+            return;
+          }
           // The dev server listens on the LAN (host: true), so this must not
           // become an open proxy into localhost / the private network.
           if (!isPublicHttpUrl(parsedTarget)) {
@@ -296,6 +305,7 @@ export function aniCliBridgePlugin(): Plugin {
             port: parsedTarget.port || (isHttps ? 443 : 80),
             path: parsedTarget.pathname + parsedTarget.search,
             method: 'GET',
+            timeout: 20000,
             headers: {
               'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
               'Referer': referer,
@@ -304,15 +314,24 @@ export function aniCliBridgePlugin(): Plugin {
           };
 
           const proxyReq = client.request(options, (proxyRes) => {
+            const status = proxyRes.statusCode || 200;
+            const location = proxyRes.headers.location;
+            if (status >= 300 && status < 400 && location && hops < 4) {
+              proxyRes.resume();
+              let next: string;
+              try { next = new URL(location, target).toString(); } catch { next = ''; }
+              if (next) { proxyTo(next, hops + 1); return; }
+            }
+
             // CORS headers
             res.setHeader('Access-Control-Allow-Origin', '*');
             res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
             res.setHeader('Access-Control-Allow-Headers', '*');
 
             const contentType = proxyRes.headers['content-type'] || '';
-            res.statusCode = proxyRes.statusCode || 200;
+            res.statusCode = status;
 
-            const isM3U8 = targetUrl.includes('.m3u8') || contentType.includes('mpegurl');
+            const isM3U8 = target.includes('.m3u8') || contentType.includes('mpegurl');
 
             if (isM3U8) {
               // Rewrite relative segments, sub-playlists, keys, and media URIs in M3U8 playlist
@@ -320,6 +339,14 @@ export function aniCliBridgePlugin(): Plugin {
               proxyRes.setEncoding('utf8');
               proxyRes.on('data', (chunk) => { body += chunk; });
               proxyRes.on('end', () => {
+                // A malformed line must not throw here: this runs outside any try and would stop the dev server.
+                const proxied = (uri: string) => {
+                  try {
+                    return `/stream-proxy?url=${encodeURIComponent(new URL(uri, target).toString())}&ref=${encodeURIComponent(referer)}`;
+                  } catch {
+                    return uri;
+                  }
+                };
                 const rewritten = body.split('\n').map(line => {
                   const trimmed = line.trim();
                   if (!trimmed) return line;
@@ -327,23 +354,19 @@ export function aniCliBridgePlugin(): Plugin {
                   // 1. Rewrite any URI="..." or URI='...' attributes inside tag lines (e.g. #EXT-X-STREAM-INF, #EXT-X-MEDIA, #EXT-X-KEY, #EXT-X-MAP)
                   if (trimmed.startsWith('#')) {
                     if (trimmed.includes('URI=')) {
-                      return line.replace(/URI=(["'])([^"']+)\1/g, (_match, quote, uri) => {
-                        const fullUrl = new URL(uri, targetUrl).toString();
-                        const proxied = `/stream-proxy?url=${encodeURIComponent(fullUrl)}&ref=${encodeURIComponent(referer)}`;
-                        return `URI=${quote}${proxied}${quote}`;
-                      });
+                      return line.replace(/URI=(["'])([^"']+)\1/g, (_match, quote, uri) => `URI=${quote}${proxied(uri)}${quote}`);
                     }
                     return line;
                   }
 
                   // 2. Rewrite non-# lines (segment or sub-playlist URLs) using proper URL resolution
-                  const fullUrl = new URL(trimmed, targetUrl).toString();
-                  return `/stream-proxy?url=${encodeURIComponent(fullUrl)}&ref=${encodeURIComponent(referer)}`;
+                  return proxied(trimmed);
                 }).join('\n');
 
                 res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
                 res.end(rewritten);
               });
+              proxyRes.on('error', () => { if (!res.writableEnded) res.end(); });
             } else {
               // Binary / video segment (.ts) or subtitles (.vtt)
               if (contentType) {
@@ -353,17 +376,23 @@ export function aniCliBridgePlugin(): Plugin {
             }
           });
 
+          proxyReq.on('timeout', () => proxyReq.destroy(new Error('upstream timed out')));
           proxyReq.on('error', (err) => {
-            console.error('[stream-proxy] Error proxying stream:', err);
+            console.error('[stream-proxy] Error proxying stream:', err.message);
+            // Headers may already be on their way (an error mid-body): only end the response then.
+            if (res.headersSent) {
+              if (!res.writableEnded) res.end();
+              return;
+            }
             res.statusCode = 502;
             res.end('Proxy error: ' + err.message);
           });
+          // The player gave up on this request (seek, episode change): stop the upstream download too.
+          res.on('close', () => { if (!res.writableEnded) proxyReq.destroy(); });
 
           proxyReq.end();
-        } catch (err: any) {
-          res.statusCode = 500;
-          res.end('Invalid URL: ' + err.message);
-        }
+        };
+        proxyTo(targetUrl, 0);
       });
     }
   };

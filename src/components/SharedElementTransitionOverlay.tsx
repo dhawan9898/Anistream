@@ -18,6 +18,7 @@ import {
   type SharedTransitionState,
   type CardRect
 } from '../services/sharedTransitionService';
+import { prefersReducedMotion } from 'streamkit/core/motion.ts';
 
 const FLIGHT_MS = 380;
 const FLIGHT_EASING = 'cubic-bezier(0.32, 0.72, 0, 1)';
@@ -51,7 +52,8 @@ export const SharedElementTransitionOverlay: React.FC = () => {
     if (!transition || !transition.originRect) return;
     const run = runRef.current;
     const origin = transition.originRect;
-    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    // The system setting or Settings -> Reduce motion.
+    const reduceMotion = prefersReducedMotion();
     let raf = 0;
     let animation: Animation | null = null;
     let cancelled = false;

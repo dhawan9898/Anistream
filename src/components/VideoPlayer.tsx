@@ -2,7 +2,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import Hls from 'hls.js';
 import {
-  Play, Pause, RotateCcw, RotateCw, ArrowLeft, Maximize, Minimize, SkipForward,
+  Play, Pause, RotateCcw, RotateCw, ArrowLeft, Maximize, Minimize, SkipForward, PictureInPicture2,
   Volume2, VolumeX, Loader2, Gauge, Lock, LockOpen, Layers, MessageSquareText
 } from 'lucide-react';
 import type { StreamSource, EpisodeItem } from '../providers/aniCliCore';
@@ -14,6 +14,7 @@ import {
 } from 'streamkit/player/playerUtils.ts';
 import { SpeedPanel, AudioPanel, EpisodePanel, QualityPanel } from 'streamkit/player/PlayerPanels.tsx';
 import { useWakeLock, useFullscreenState } from 'streamkit/player/playerHooks.ts';
+import { useBackHandler } from 'streamkit/core/backStack.ts';
 import './VideoPlayer.css';
 
 // Fatal hls.js network errors are retried this many times with exponential
@@ -180,19 +181,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => { cancelled = true; };
   }, []);
 
-  // A new episode/stream means a fresh intro/outro to (maybe) look up and auto-skip.
-  useEffect(() => {
-    autoSkippedRef.current = false;
-    introLookupRef.current = null;
-    // The previous episode's duration/position must not leak into this one
-    // (it used to be sent to AniSkip as this episode's length).
-    durationUrlRef.current = null;
+  // A new episode/stream means fresh state: its own duration, intro/outro, quality and captions.
+  // The state is reset while rendering (React's "adjust state when a prop changes" pattern) rather
+  // than in an effect, so the first frame of the new episode never shows the previous one's
+  // progress, skip buttons or post-play card.
+  const [shownSource, setShownSource] = useState({ source: streamSource, mode });
+  if (shownSource.source !== streamSource || shownSource.mode !== mode) {
+    setShownSource({ source: streamSource, mode });
     setDuration(0);
     setCurrentTime(0);
     setBuffered(0);
-    postPlayStartRef.current = null;
-    postPlayDismissedRef.current = false;
-    advancedRef.current = false;
     setPostPlayProgress(null);
     setInOutro(false);
     setShowSkipIntro(false);
@@ -203,7 +201,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setOutroInterval(streamSource.outro ?? null);
     setSelectedQuality(streamSource.quality || '1080p');
     setActiveSubtitle(defaultSubtitleLabel(streamSource.subtitles, mode));
-  }, [streamSource.streamUrl, streamSource.quality, streamSource.subtitles, streamSource.intro, streamSource.outro, mode]);
+  }
+  // The refs that go with it (refs are not touched during render).
+  useEffect(() => {
+    autoSkippedRef.current = false;
+    introLookupRef.current = null;
+    // The previous episode's duration/position must not leak into this one
+    // (it used to be sent to AniSkip as this episode's length).
+    durationUrlRef.current = null;
+    postPlayStartRef.current = null;
+    postPlayDismissedRef.current = false;
+    advancedRef.current = false;
+  }, [streamSource, mode]);
 
   // Keep the browser's native text tracks in sync with the chosen caption
   // label - selecting a caption in the menu only updates state, so without
@@ -434,14 +443,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [isPlaying]);
 
   // Controls fade out on their own once playback actually starts (not only
-  // after the first tap), and come back and stay while paused.
+  // after the first tap), and come back and stay while paused (controlsVisible
+  // below shows them whenever playback is paused).
   useEffect(() => {
-    if (isPlaying) {
-      resetControlsTimer();
-    } else if (hideControlsTimer.current) {
-      window.clearTimeout(hideControlsTimer.current);
-    }
-  }, [isPlaying, resetControlsTimer]);
+    if (hideControlsTimer.current) window.clearTimeout(hideControlsTimer.current);
+    if (!isPlaying) return;
+    hideControlsTimer.current = window.setTimeout(() => setShowControls(false), 3500);
+    return () => {
+      if (hideControlsTimer.current) window.clearTimeout(hideControlsTimer.current);
+    };
+  }, [isPlaying]);
 
   const changeSpeed = (rate: number) => {
     const video = videoRef.current;
@@ -773,6 +784,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     resetControlsTimer();
   };
 
+  // Picture-in-picture (browsers that support it): the video keeps playing in a small window.
+  const canPip = typeof document !== 'undefined' && !!document.pictureInPictureEnabled;
+  const togglePip = async () => {
+    const v = videoRef.current;
+    if (!v) return;
+    try {
+      if (document.pictureInPictureElement) await document.exitPictureInPicture();
+      else await v.requestPictureInPicture();
+    } catch (err) {
+      console.warn('[player] picture-in-picture failed:', err);
+    }
+  };
+
   const toggleFullscreen = async () => {
     const container = containerRef.current;
     if (!container) return;
@@ -814,6 +838,70 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   // Paused always shows the controls (Netflix behaviour); while playing they
   // follow the auto-hide timer / taps.
   const controlsVisible = (showControls || !isPlaying) && !isLocked && !anyPanelOpen;
+
+  // Remote / keyboard: Space or Enter toggles play when no control has focus, Left/Right seek 10 s
+  // then (with a control focused they move focus, as D-pad navigation expects), F fullscreen,
+  // M mute, Escape closes a panel. Android back closes an open panel before the player.
+  const closePanels = () => {
+    setShowAudioPanel(false);
+    setShowSpeedPanel(false);
+    setShowEpisodeMenu(false);
+    setShowQualityPanel(false);
+  };
+  useBackHandler(showAudioPanel || showSpeedPanel || showEpisodeMenu || showQualityPanel, closePanels);
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
+  useEffect(() => {
+    keyHandlerRef.current = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+      const panelOpen = showAudioPanel || showSpeedPanel || showEpisodeMenu || showQualityPanel;
+      if (e.key === 'Escape') {
+        if (panelOpen) { e.preventDefault(); closePanels(); }
+        return;
+      }
+      if (panelOpen || isLocked || streamError) return;
+      const target = e.target as HTMLElement | null;
+      const onControl = !!target && target !== document.body && target !== containerRef.current
+        && !!target.closest('button, input, select, textarea, [role="dialog"]');
+      switch (e.key) {
+        case ' ':
+        case 'k':
+        case 'MediaPlayPause':
+          if (onControl && e.key === ' ') return;
+          e.preventDefault();
+          togglePlay();
+          break;
+        case 'Enter':
+          if (onControl) return;
+          e.preventDefault();
+          if (controlsVisible) togglePlay(); else resetControlsTimer();
+          break;
+        case 'ArrowLeft':
+        case 'ArrowRight':
+          if (onControl && controlsVisible) return;
+          e.preventDefault();
+          seekBy(e.key === 'ArrowLeft' ? -10 : 10);
+          break;
+        case 'ArrowUp':
+        case 'ArrowDown':
+          if (!controlsVisible) { e.preventDefault(); resetControlsTimer(); }
+          break;
+        case 'f':
+          e.preventDefault();
+          void toggleFullscreen();
+          break;
+        case 'm': {
+          const video = videoRef.current;
+          if (video) video.muted = !video.muted;
+          break;
+        }
+      }
+    };
+  });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => keyHandlerRef.current(e);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const bottomAction = (
     key: string,
@@ -997,6 +1085,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           >
             {selectedQuality}
           </button>
+          {canPip && (
+            <button onClick={() => { void togglePip(); }} className="interactive nf-icon-btn" aria-label="Picture in picture">
+              <PictureInPicture2 size={22} />
+            </button>
+          )}
           <button onClick={toggleFullscreen} className="interactive nf-icon-btn" aria-label="Fullscreen">
             {isFullscreen ? <Minimize size={24} /> : <Maximize size={24} />}
           </button>

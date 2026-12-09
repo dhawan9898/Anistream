@@ -23,7 +23,7 @@ export const ErrorState: React.FC<ErrorStateProps> = ({ message, onRetry, compac
       color: 'var(--text-muted)'
     }}
   >
-    <WifiOff size={compact ? 24 : 32} />
+    <WifiOff size={compact ? 24 : 32} aria-hidden="true" />
     <p style={{ fontSize: '14px', lineHeight: 1.5, maxWidth: '320px', color: 'var(--text-primary)' }}>{message}</p>
     {onRetry && (
       <button
@@ -33,6 +33,7 @@ export const ErrorState: React.FC<ErrorStateProps> = ({ message, onRetry, compac
           display: 'flex',
           alignItems: 'center',
           gap: '6px',
+          minHeight: '44px',
           padding: '10px 20px',
           borderRadius: '999px',
           border: '1px solid var(--border-subtle)',
@@ -42,7 +43,7 @@ export const ErrorState: React.FC<ErrorStateProps> = ({ message, onRetry, compac
           fontWeight: 700
         }}
       >
-        <RefreshCw size={14} />
+        <RefreshCw size={14} aria-hidden="true" />
         Try again
       </button>
     )}

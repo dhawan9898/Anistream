@@ -222,6 +222,9 @@ public class ExoPlayerActivity extends AppCompatActivity {
     private boolean postPlayDismissed = false;
 
     private float playbackSpeed = 1f;
+    // Settings -> Default Quality as a height cap (0 = Auto): adaptive streams stay at or below it.
+    // The value was passed in by ExoPlayerPlugin but never read, so the setting did nothing here.
+    private int maxQualityHeight = 0;
     private boolean screenLocked = false;
     private final Runnable hideUnlockRunnable = () -> {
         if (unlockContainer != null) unlockContainer.setVisibility(View.GONE);
@@ -507,6 +510,7 @@ public class ExoPlayerActivity extends AppCompatActivity {
         if (title != null) animeTitle = title;
         String episode = intent.getStringExtra("episode");
         if (episode != null) episodeNumber = episode;
+        if (intent.hasExtra("defaultQuality")) maxQualityHeight = qualityHeight(intent.getStringExtra("defaultQuality"));
         String mode = intent.getStringExtra("mode");
         if (mode != null && !mode.isEmpty()) currentMode = mode;
         if (currentMode == null || currentMode.isEmpty()) currentMode = "sub";
@@ -595,7 +599,11 @@ public class ExoPlayerActivity extends AppCompatActivity {
         }
     }
 
+    // Earbud (in-ear detection), headset and lock-screen play/pause (PlayerSession).
+    private final PlayerSession playerSession = new PlayerSession();
+
     private void releasePlayer() {
+        playerSession.release();
         handler.removeCallbacks(subtitleSyncTicker);
         handler.removeCallbacks(progressTicker);
         handler.removeCallbacks(autoRetryRunnable);
@@ -2815,6 +2823,40 @@ public class ExoPlayerActivity extends AppCompatActivity {
         showControls();
     }
 
+    // The Default Quality setting as a cap on adaptive streams. A stream whose renditions are all
+    // taller still plays its smallest one (ExoPlayer's default), and a rendition picked in the
+    // player's quality menu overrides the cap.
+    private void applyQualityCap() {
+        if (player == null || maxQualityHeight <= 0) return;
+        try {
+            player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                    .setMaxVideoSize(Integer.MAX_VALUE, maxQualityHeight).build());
+        } catch (Exception e) {
+            Log.w(TAG, "Could not apply the quality cap", e);
+        }
+    }
+
+    /**
+     * Height a "Default Quality" setting stands for ("1080p" -> 1080, "4K" -> 2160), or 0 for "Auto"
+     * or anything unreadable. Same reading as streamkit/core/quality.ts on the web side.
+     */
+    static int qualityHeight(String label) {
+        if (label == null) return 0;
+        String s = label.trim().toLowerCase(java.util.Locale.ROOT);
+        if (s.isEmpty() || s.equals("auto")) return 0;
+        if (s.matches(".*\\b8k\\b.*")) return 4320;
+        if (s.matches(".*\\b(4k|uhd)\\b.*")) return 2160;
+        if (s.matches(".*\\b2k\\b.*")) return 1440;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\d{3,4}").matcher(s);
+        if (m.find()) {
+            try { return Integer.parseInt(m.group()); } catch (NumberFormatException ignored) { return 0; }
+        }
+        if (s.contains("fhd") || s.contains("full hd")) return 1080;
+        if (s.matches(".*\\bhd\\b.*")) return 720;
+        if (s.matches(".*\\bsd\\b.*")) return 480;
+        return 0;
+    }
+
     private void initializePlayer(String videoUrl, String referer, String subtitlesJson) {
         initializePlayer(videoUrl, referer, subtitlesJson, 0L, true);
     }
@@ -2866,7 +2908,10 @@ public class ExoPlayerActivity extends AppCompatActivity {
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(MIN_BUFFER_MS, MAX_BUFFER_MS, BUFFER_FOR_PLAYBACK_MS, BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
                 .setBackBuffer(BACK_BUFFER_MS, true)
-                .setPrioritizeTimeOverSizeThresholds(true)
+                // A byte cap from the app's heap limit (BufferBudget): time alone let a 4K stream
+                // hold hundreds of MB. Size wins over time so the cap holds.
+                .setTargetBufferBytes(BufferBudget.targetBytes())
+                .setPrioritizeTimeOverSizeThresholds(false)
                 .build();
 
         // Media audio focus (pause for calls, duck for notifications) and
@@ -2894,7 +2939,9 @@ public class ExoPlayerActivity extends AppCompatActivity {
                 .setHandleAudioBecomingNoisy(true)
                 .build();
         playerView.setPlayer(player);
+        playerSession.attach(this, player);
         applyVideoEffects();
+        applyQualityCap();
         player.setPlaybackSpeed(playbackSpeed);
         // Start position goes in with the item: prepare() then seekTo()
         // downloaded the opening segments first and threw them away.
@@ -3056,6 +3103,11 @@ public class ExoPlayerActivity extends AppCompatActivity {
 
     private MediaItem buildMediaItem(String videoUrl, java.util.List<MediaItem.SubtitleConfiguration> subtitleConfigs) {
         MediaItem.Builder mediaItemBuilder = new MediaItem.Builder().setUri(Uri.parse(videoUrl));
+        // What the media session shows on the lock screen, watches and earbud apps.
+        mediaItemBuilder.setMediaMetadata(new androidx.media3.common.MediaMetadata.Builder()
+                .setTitle(animeTitle != null && !animeTitle.isEmpty() ? animeTitle : null)
+                .setArtist((episodeNumber != null && !episodeNumber.isEmpty() ? "Episode " + episodeNumber : null))
+                .build());
         // Explicitly set MIME type for HLS streams so DefaultMediaSourceFactory creates HlsMediaSource
         // even when the URL is proxied, redirected, or has query parameters without a literal .m3u8 extension
         boolean isHls = videoUrl.contains("m3u8") || videoUrl.contains("/hls/") || videoUrl.contains("master") || videoUrl.contains("index") || !videoUrl.toLowerCase(java.util.Locale.US).contains(".mp4");
@@ -3680,6 +3732,8 @@ public class ExoPlayerActivity extends AppCompatActivity {
     protected void onStart() {
         super.onStart();
         activityStopped = false;
+        // Back on screen: earbud and headset play/pause reach the player again.
+        playerSession.attach(this, player);
     }
 
     // The app is told the player closed the moment it starts closing, not when Android gets round to
@@ -3711,6 +3765,9 @@ public class ExoPlayerActivity extends AppCompatActivity {
         // system has already left PiP mode, so this pauses as before.)
         if (player != null && !inPip()) {
             player.pause();
+            // Off screen the session would let earbuds put back in (in-ear detection sends Play)
+            // resume the episode with nothing showing. onStart attaches it again.
+            playerSession.release();
         }
     }
 
@@ -3739,6 +3796,7 @@ public class ExoPlayerActivity extends AppCompatActivity {
             sprites.release();
             sprites = null;
         }
+        playerSession.release();
         if (player != null) {
             player.release();
             player = null;

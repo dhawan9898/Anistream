@@ -51,21 +51,38 @@ const waiting: (() => void)[] = [];
 
 async function withSlot<T>(task: () => Promise<T>): Promise<T> {
   if (active >= MAX_CONCURRENT) {
+    // The finishing request hands its slot straight over (active stays the same), so a request
+    // arriving between the hand-over and the waiter resuming cannot take it too and exceed the cap.
     await new Promise<void>(resolve => waiting.push(resolve));
+  } else {
+    active++;
   }
-  active++;
   try {
     return await task();
   } finally {
-    active--;
-    waiting.shift()?.();
+    const next = waiting.shift();
+    if (next) next(); else active--;
   }
 }
 
 // ---------------------------------------------------------------- request
 
-function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
+function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
+  return new Promise(resolve => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    }
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
+function abortError(): Error {
+  const err = new Error('The request was cancelled');
+  err.name = 'AbortError';
+  return err;
 }
 
 function isRetryableStatus(status: number): boolean {
@@ -122,7 +139,10 @@ export async function request(url: string, init?: RequestInit, policy: RequestPo
   const timeoutMs = policy.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const retries = policy.retries ?? DEFAULT_RETRIES;
 
+  const signal = init?.signal;
   for (let attempt = 0; ; attempt++) {
+    // A caller that cancelled (screen closed, newer search) gets no further attempts.
+    if (signal?.aborted) throw abortError();
     let retryAfter: string | null = null;
     let failure: unknown;
     try {
@@ -138,11 +158,12 @@ export async function request(url: string, init?: RequestInit, policy: RequestPo
       }
       failure = err;
     }
+    if (signal?.aborted) throw abortError();
     if (attempt >= retries) {
       notifyFailure(url, failure, attempt + 1);
       throw failure;
     }
-    await sleep(backoffDelay(attempt, retryAfter));
+    await sleep(backoffDelay(attempt, retryAfter), signal);
   }
 }
 
@@ -189,7 +210,10 @@ function cachedGet<T>(
   const key = `${kind} ${url}`;
   const hit = readCache<T>(key);
   if (hit !== undefined) return Promise.resolve(hit);
-  const pending = inFlight.get(key);
+  // A request with its own abort signal is not shared: cancelling it would also fail every other
+  // caller that joined it.
+  const shareable = !init?.signal;
+  const pending = shareable ? inFlight.get(key) : undefined;
   if (pending) return pending as Promise<T>;
 
   const run = request(url, init, policy)
@@ -198,8 +222,8 @@ function cachedGet<T>(
       writeCache(key, value, policy.ttlMs ?? 0);
       return value;
     })
-    .finally(() => inFlight.delete(key));
-  inFlight.set(key, run);
+    .finally(() => { if (inFlight.get(key) === run) inFlight.delete(key); });
+  if (shareable) inFlight.set(key, run);
   return run;
 }
 

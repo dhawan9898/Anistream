@@ -4,4 +4,6 @@
     <string name="title_activity_main">AniStream</string>
     <string name="package_name">com.anicli.stream</string>
     <string name="custom_url_scheme">com.anicli.stream</string>
+    <string name="widget_continue_watching_label">Continue watching</string>
+    <string name="widget_continue_watching_description">The shows you watched most recently. Tap one to open it.</string>
 </resources>
