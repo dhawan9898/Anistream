@@ -13,6 +13,7 @@
 import {
   decodeHtmlEntities,
   fetchSiteHtml,
+  parseHtml,
   parseSearchResults,
   searchAnimeLive,
   sitePathOf,
@@ -151,6 +152,39 @@ function anilistToAnime(m: AniListMedia | null | undefined): AnimeItem | null {
   };
 }
 
+/** "Dec 2026" style start for a not-yet-aired title ('' when AniList has no date). */
+function startLabel(m: AniListMedia): string {
+  const y = m.startDate?.year;
+  if (!y) return '';
+  const mo = m.startDate?.month;
+  return mo ? new Date(y, mo - 1, 1).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }) : String(y);
+}
+
+export interface UpcomingAnime { anime: AnimeItem; starts: string }
+
+/**
+ * Coming Soon: the most anticipated titles that have not aired yet (AniList), optionally in one
+ * genre. They are not on the streaming site yet, so the app opens their quick preview, not a page.
+ */
+export async function getUpcomingAnime(genreName?: string): Promise<UpcomingAnime[]> {
+  const key = `upcoming:${genreName ?? ''}`;
+  const hit = upcomingCache.get(key);
+  if (hit) return hit;
+  const pending = anilist(`query ($genre: String) {
+    Page(page: 1, perPage: 20) {
+      media(type: ANIME, status: NOT_YET_RELEASED, sort: POPULARITY_DESC, isAdult: false, genre: $genre) { ${MEDIA_FIELDS} }
+    }
+  }`, genreName && ANILIST_GENRES.has(genreName) ? { genre: genreName } : {})
+    .then(d => (d?.Page?.media ?? []).flatMap(m => {
+      const anime = anilistToAnime(m);
+      return anime ? [{ anime, starts: startLabel(m) }] : [];
+    }));
+  upcomingCache.set(key, pending);
+  pending.then(list => { if (list.length === 0) upcomingCache.delete(key); }, () => upcomingCache.delete(key));
+  return pending;
+}
+const upcomingCache = new Map<string, Promise<UpcomingAnime[]>>();
+
 // AniList splits hianime's genres into real genres and tags.
 const ANILIST_GENRES = new Set(['Action', 'Adventure', 'Comedy', 'Drama', 'Ecchi', 'Fantasy', 'Horror',
   'Mahou Shoujo', 'Mecha', 'Music', 'Mystery', 'Psychological', 'Romance', 'Sci-Fi', 'Slice of Life',
@@ -247,6 +281,11 @@ export async function findGenre(name: string): Promise<Genre | undefined> {
 
 const genrePageCache = new Map<string, Promise<GenrePage>>();
 
+/** Pull to refresh: genre listings load again (with refreshBrowsePages for the pages under them). */
+export function clearGenrePages(): void {
+  genrePageCache.clear();
+}
+
 // One page of a genre's listing. `page` is 1-based; for page > 1 pass the
 // previous page's nextPath so the site's own pagination links are followed.
 // Cached for the session so backing out of a title doesn't refetch.
@@ -257,9 +296,10 @@ export function getAnimeByGenre(genre: Genre, page = 1, nextPath?: string): Prom
   const pending = loadGenrePage(genre, page, nextPath);
   genrePageCache.set(key, pending);
   trimOldest(genrePageCache, 60);
-  pending.then(result => {
-    if (result.items.length === 0) genrePageCache.delete(key);
-  });
+  // An empty or failed page is not kept, so a later visit (or pull to refresh) tries again. The
+  // rejection handler also keeps this bookkeeping chain from raising an unhandled rejection.
+  const forget = () => { if (genrePageCache.get(key) === pending) genrePageCache.delete(key); };
+  pending.then(result => { if (result.items.length === 0) forget(); }, forget);
   return pending;
 }
 
@@ -272,7 +312,7 @@ async function loadGenrePage(genre: Genre, page: number, nextPath?: string): Pro
       const html = await fetchSiteHtml(pagePath);
       const items = parseSearchResults(html);
       if (items.length > 0) {
-        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const doc = parseHtml(html);
         const next = findNextPagePath(doc, page, pagePath);
         return { items, nextPath: next, hasMore: !!next };
       }
@@ -415,7 +455,7 @@ interface ParsedDetailPage {
 }
 
 export function parseDetailPage(html: string): ParsedDetailPage {
-  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const doc = parseHtml(html);
 
   const description = (
     doc.querySelector('.film-description .text')?.textContent

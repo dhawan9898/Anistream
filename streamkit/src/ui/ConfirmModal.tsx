@@ -1,8 +1,9 @@
 // ConfirmModal.tsx - Themed replacement for window.confirm()/alert(), so
 // destructive-action confirmations and error messages stay inside the app's
 // own glass UI instead of breaking out to a native browser dialog.
-import React from 'react';
+import React, { useId } from 'react';
 import { useBackHandler } from '../core/backStack.ts';
+import { useDialogFocus } from './useDialogFocus.ts';
 
 interface ConfirmModalProps {
   open: boolean;
@@ -27,13 +28,18 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
 }) => {
 
   useBackHandler(open, () => (onCancel ?? onConfirm)());
+  const panelRef = useDialogFocus<HTMLDivElement>(open);
+  const titleId = useId();
+  const messageId = useId();
 
   if (!open) return null;
 
   return (
     <div
-      role="dialog"
+      role={danger ? 'alertdialog' : 'dialog'}
       aria-modal="true"
+      aria-labelledby={titleId}
+      aria-describedby={messageId}
       data-modal-root="true"
       style={{
         position: 'fixed',
@@ -48,6 +54,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
     >
       <div style={{ position: 'absolute', inset: 0, backgroundColor: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(4px)' }} />
       <div
+        ref={panelRef}
         className="glass-panel animate-pop-in"
         onClick={(e) => e.stopPropagation()}
         style={{
@@ -58,19 +65,21 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           padding: '22px'
         }}
       >
-        <h3 style={{ fontSize: '16px', fontWeight: 800, color: 'var(--text-primary)', marginBottom: '8px', textAlign: 'center' }}>
+        <h3 id={titleId} style={{ fontSize: '16px', fontWeight: 800, color: 'var(--text-primary)', marginBottom: '8px', textAlign: 'center' }}>
           {title}
         </h3>
-        <p style={{ fontSize: '13px', color: 'var(--text-secondary)', lineHeight: '1.5', marginBottom: '20px', textAlign: 'center' }}>
+        <p id={messageId} style={{ fontSize: '13px', color: 'var(--text-secondary)', lineHeight: '1.5', marginBottom: '20px', textAlign: 'center' }}>
           {message}
         </p>
         <div style={{ display: 'flex', gap: '10px' }}>
           {cancelLabel && (
             <button
               onClick={onCancel}
+              data-autofocus={danger ? true : undefined}
               className="interactive glass-pill"
               style={{
                 flex: 1,
+                minHeight: '44px',
                 padding: '11px',
                 borderRadius: 'var(--radius-md)',
                 border: 'none',
@@ -84,9 +93,11 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           )}
           <button
             onClick={onConfirm}
+            data-autofocus={danger ? undefined : true}
             className="interactive"
             style={{
               flex: 1,
+              minHeight: '44px',
               padding: '11px',
               borderRadius: 'var(--radius-md)',
               border: 'none',

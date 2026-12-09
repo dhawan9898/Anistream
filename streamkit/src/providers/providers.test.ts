@@ -65,3 +65,28 @@ test('lastGood: remembers per key, caps its size, survives reload', () => {
   l.remember('b', undefined);
   assert.equal(l.get('b'), 'p2', 'undefined provider is ignored');
 });
+
+test('health: a stored value that is not an object is ignored instead of throwing later', () => {
+  for (const bad of ['null', '[]', '42', '"x"', '{broken']) {
+    const store = memStore();
+    store.data.set('h', bad);
+    store.data.set('lg', bad);
+    const health = new ProviderHealth({ storageKey: 'h', store });
+    assert.equal(health.isCoolingDown('a'), false, bad);
+    health.record('a', false);
+    const lastGood = new LastGoodStore('lg', 10, store);
+    assert.equal(lastGood.get('t'), undefined, bad);
+    lastGood.remember('t', 'p');
+    assert.equal(lastGood.get('t'), 'p', bad);
+  }
+});
+
+test('last good: clear() forgets every title, also on disk', () => {
+  const store = memStore();
+  const lastGood = new LastGoodStore('lg', 10, store);
+  lastGood.remember('a', 'p1');
+  lastGood.remember('b', 'p2');
+  lastGood.clear();
+  assert.equal(lastGood.get('a'), undefined);
+  assert.equal(new LastGoodStore('lg', 10, store).get('b'), undefined);
+});

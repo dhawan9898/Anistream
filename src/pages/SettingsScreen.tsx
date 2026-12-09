@@ -4,8 +4,11 @@ import React, { useEffect, useState, useRef } from 'react';
 import {
   PlayCircle, SkipForward, Rewind, Captions,
   Info, Bookmark, Clock, Loader2, Vibrate, Droplets,
-  RefreshCw, DownloadCloud, Bug, Upload, Download, ChevronRight
+  RefreshCw, DownloadCloud, Bug, Upload, Download, ChevronRight, Wind, ThumbsDown, Activity, AlertTriangle, ChevronDown
 } from 'lucide-react';
+import { getReduceMotion, setReduceMotion } from 'streamkit/core/motion.ts';
+import { clearDismissed, getDismissed } from 'streamkit/core/dismissed.ts';
+import { NOT_INTERESTED_KEY } from '../services/suggestionPrefs';
 import { checkForUpdate, installUpdate } from '../services/updateService';
 import { SettingsSection, SettingsRow, ChoiceRow, Switch, RowValue, SettingsNote, UpdateRows } from 'streamkit/ui/Settings.tsx';
 import {
@@ -30,6 +33,10 @@ import {
   saveHapticSettings,
   type HapticIntensity
 } from '../services/hapticsService';
+import { SourceStatusList } from 'streamkit/ui/SourceStatusList.tsx';
+import { readSourceStatus } from 'streamkit/core/sourceStatus.ts';
+import { SOURCE_STATUS_KEY } from '../providers/aniCliCore';
+import { clearRecentProblems, recentProblems } from '../services/errorReporter';
 
 const QUALITIES = [
   { id: 'Auto', label: 'Auto' }, { id: '1080p', label: '1080p' }, { id: '720p', label: '720p' }, { id: '480p', label: '480p' }
@@ -53,6 +60,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
   const [bookmarkCount, setBookmarkCount] = useState<number>(0);
   const [haptics, setHaptics] = useState(getHapticSettings);
   const [glassClear, setGlassClear] = useState(() => getGlassStyle() === 'clear');
+  const [reduceMotion, setReduceMotionState] = useState(getReduceMotion);
+  const [notInterested, setNotInterested] = useState(() => getDismissed(NOT_INTERESTED_KEY).size);
+  const [showSources, setShowSources] = useState(false);
+  const [showProblems, setShowProblems] = useState(false);
+  const [problems, setProblems] = useState(recentProblems);
   const [clearing, setClearing] = useState<boolean>(false);
   const [confirmingClearHistory, setConfirmingClearHistory] = useState<boolean>(false);
   const [confirmingClearBookmarks, setConfirmingClearBookmarks] = useState<boolean>(false);
@@ -175,7 +187,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
         <AccountAvatarButton />
       </div>
 
-      <div style={{ padding: '20px 16px' }}>
+      <div className="settings-body" style={{ padding: '20px 16px' }}>
         <SettingsSection title="Appearance">
           <ChoiceRow first title="Theme" options={THEME_OPTIONS} value={theme} onSelect={t => { hapticMedium(); onChangeTheme(t); }} />
           <SettingsRow
@@ -184,6 +196,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
             hint="Bars, buttons and tiles turn see-through instead of blurred"
             onClick={toggle(glassClear, () => { const next = !glassClear; setGlassClear(next); setGlassStyle(next ? 'clear' : 'frosted'); })}
             trailing={<Switch on={glassClear} label="Transparent Glass" />}
+          />
+          <SettingsRow
+            icon={<Wind size={18} />}
+            title="Reduce Motion"
+            hint="Screens and buttons change without animating"
+            onClick={toggle(reduceMotion, () => { const next = !reduceMotion; setReduceMotionState(next); setReduceMotion(next); })}
+            trailing={<Switch on={reduceMotion} label="Reduce Motion" />}
           />
         </SettingsSection>
 
@@ -274,6 +293,44 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
           />
         </SettingsSection>
 
+        <SettingsSection title="Sources">
+          <SettingsRow
+            first
+            icon={<Activity size={18} />}
+            title="Source Status"
+            hint="Which servers answered in the last day, and how fast"
+            onClick={() => { hapticSelection(); setShowSources(v => !v); }}
+            trailing={showSources ? <ChevronDown size={16} color="var(--text-muted)" /> : <ChevronRight size={16} color="var(--text-muted)" />}
+          />
+          {showSources && <SourceStatusList rows={readSourceStatus(SOURCE_STATUS_KEY)} />}
+          <SettingsRow
+            icon={<AlertTriangle size={18} />}
+            title="Recent Problems"
+            hint="What failed lately, kept on this device"
+            onClick={() => { hapticSelection(); setProblems(recentProblems()); setShowProblems(v => !v); }}
+            trailing={<RowValue>{problems.length === 0 ? 'None' : problems.length}</RowValue>}
+          />
+          {showProblems && (
+            <div style={{ padding: '0 16px 14px' }}>
+              {problems.length === 0 ? (
+                <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>Nothing has gone wrong lately.</p>
+              ) : (
+                <>
+                  {problems.slice(0, 10).map(p => (
+                    <div key={`${p.kind}-${p.at}`} style={{ padding: '6px 0', borderBottom: '1px solid var(--border-subtle)' }}>
+                      <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{new Date(p.at).toLocaleString()} · {p.kind}{p.count > 1 ? ` · ${p.count}×` : ''}</div>
+                      <div style={{ fontSize: '13px', color: 'var(--text-primary)', wordBreak: 'break-word' }}>{p.message}</div>
+                    </div>
+                  ))}
+                  <button onClick={() => { hapticSelection(); clearRecentProblems(); setProblems([]); }} className="interactive glass-pill" style={{ marginTop: '10px', padding: '7px 14px', borderRadius: 'var(--radius-pill)', fontSize: '12px', fontWeight: 700, color: 'var(--text-secondary)' }}>
+                    Clear
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </SettingsSection>
+
         <SettingsSection title="Data">
           <SettingsRow
             first
@@ -289,6 +346,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
             hint="Restore from a saved backup file"
             onClick={() => { hapticSelection(); fileInputRef.current?.click(); }}
             trailing={<ChevronRight size={16} color="var(--text-muted)" />}
+          />
+          <SettingsRow
+            icon={<ThumbsDown size={18} />}
+            title="Not Interested"
+            hint="Titles you asked never to be suggested; clear to see them again"
+            disabled={notInterested === 0}
+            onClick={() => { hapticSelection(); clearDismissed(NOT_INTERESTED_KEY); setNotInterested(0); }}
+            trailing={<RowValue>{notInterested === 0 ? 'None' : `${notInterested} · Clear`}</RowValue>}
           />
           <SettingsRow
             danger

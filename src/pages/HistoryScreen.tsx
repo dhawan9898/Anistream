@@ -12,6 +12,8 @@ import { DownloadsList } from '../components/DownloadsList';
 import { useDownloads } from '../services/useDownloads';
 import type { DownloadRecord } from '../services/downloadService';
 import { hapticLight, hapticMedium, hapticWarning, hapticSuccess } from '../services/hapticsService';
+import { EmptyState } from 'streamkit/ui/EmptyState.tsx';
+import { pressable } from '../components/pressable';
 
 interface HistoryScreenProps {
   // True while this tab is the visible one (tabs stay mounted when hidden).
@@ -21,13 +23,16 @@ interface HistoryScreenProps {
   onSelectAnime: (anime: AnimeItem) => void;
   // Plays a downloaded episode (offline).
   onPlayDownload: (record: DownloadRecord) => void;
+  // Empty lists offer a way to fill them: Home.
+  onBrowse?: () => void;
 }
 
 export const HistoryScreen: React.FC<HistoryScreenProps> = ({
   active,
   onPlayHistoryItem,
   onSelectAnime,
-  onPlayDownload
+  onPlayDownload,
+  onBrowse
 }) => {
   const downloads = useDownloads();
   const downloadedCount = downloads.filter(d => d.state === 'completed').length;
@@ -168,11 +173,12 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
           </div>
         ) : activeTab === 'history' ? (
           historyList.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: '60px 20px', color: 'var(--text-secondary)' }}>
-              <Clock size={40} color="var(--accent-primary)" style={{ margin: '0 auto 12px auto', opacity: 0.8 }} />
-              <p style={{ fontSize: '16px', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '6px' }}>No watch history</p>
-              <p style={{ fontSize: '13px' }}>Anime episodes you stream will appear here so you can easily resume.</p>
-            </div>
+            <EmptyState
+              icon={<Clock size={40} color="var(--accent-primary)" />}
+              title="No watch history"
+              text="Anime episodes you stream will appear here so you can easily resume."
+              action={onBrowse ? { label: 'Find something to watch', onClick: onBrowse } : undefined}
+            />
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               {historyList.map((item) => {
@@ -181,7 +187,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
                 return (
                   <div
                     key={`${item.animeId}-${item.episodeId}`}
-                    onClick={() => { hapticMedium(); onPlayHistoryItem(item); }}
+                    {...pressable(`Play ${item.animeTitle}, episode ${item.episodeNumber}`, () => { hapticMedium(); onPlayHistoryItem(item); })}
                     className="interactive card-bouncy glass-panel"
                     style={{
                       borderRadius: 'var(--radius-md)',
@@ -253,17 +259,18 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
           )
         ) : (
           bookmarkedAnime.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: '60px 20px', color: 'var(--text-secondary)' }}>
-              <Bookmark size={40} color="var(--accent-secondary)" style={{ margin: '0 auto 12px auto', opacity: 0.8 }} />
-              <p style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)', marginBottom: '6px' }}>Your list is empty</p>
-              <p style={{ fontSize: '13px' }}>Tap “Add to Watchlist” on any title to save it here.</p>
-            </div>
+            <EmptyState
+              icon={<Bookmark size={40} color="var(--accent-primary)" />}
+              title="Your list is empty"
+              text="Tap the bookmark on any title to save it here."
+              action={onBrowse ? { label: 'Browse anime', onClick: onBrowse } : undefined}
+            />
           ) : (
             <div className="grid-posters">
               {bookmarkedAnime.map((anime) => (
                 <div
                   key={anime.id}
-                  onClick={() => onSelectAnime(anime)}
+                  {...pressable(`Open ${anime.title}`, () => onSelectAnime(anime))}
                   className="interactive card-bouncy glass-panel"
                   style={{
                     borderRadius: 'var(--radius-md)',

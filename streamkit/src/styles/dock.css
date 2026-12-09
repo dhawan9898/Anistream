@@ -90,3 +90,28 @@
 .glass-dock[data-pressed="true"] .dock-indicator {
   scale: 1.18 1.12;
 }
+
+/* Wide screens (tablets, TVs, desktop; see Dock.tsx useRail): the bar is a rail on the left edge. */
+.dock-wrap.rail {
+  left: calc(12px + env(safe-area-inset-left, 0px));
+  right: auto;
+  top: 50%;
+  bottom: auto;
+  transform: translate3d(0, -50%, 0);
+}
+.dock-wrap.rail.hidden { transform: translate3d(-160%, -50%, 0); }
+.dock-wrap.rail .glass-dock {
+  width: 76px;
+  max-width: none;
+  height: auto;
+  padding: 6px 0;
+  flex-direction: column;
+  border-radius: 28px;
+}
+.dock-wrap.rail .dock-item { flex: none; height: 68px; border-radius: 22px; }
+.dock-wrap.rail .dock-indicator { top: 6px; bottom: auto; left: 6px; right: 6px; border-radius: 22px; }
+.dock-wrap.rail .glass-dock[data-pressed="true"] .dock-indicator { scale: 1.08 1.12; }
+
+/* Screens make room for the rail. */
+:root[data-nav="rail"] .screen-scroll { padding-left: calc(100px + env(safe-area-inset-left, 0px)); }
+:root[data-nav="rail"] .update-banner { left: 112px; }
