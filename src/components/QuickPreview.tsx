@@ -3,9 +3,12 @@
 // can be judged without leaving the screen. Sits over a blurred, dimmed page.
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { Bookmark, Check, Info, X } from 'lucide-react';
+import { Bookmark, Check, Info, ThumbsDown, X } from 'lucide-react';
+import { dismiss } from 'streamkit/core/dismissed.ts';
+import { NOT_INTERESTED_KEY } from '../services/suggestionPrefs';
 import { FadeImage } from 'streamkit/ui/FadeImage.tsx';
 import { useBackHandler } from 'streamkit/core/backStack.ts';
+import { useDialogFocus } from 'streamkit/ui/useDialogFocus.ts';
 import type { AnimeItem } from '../providers/aniCliCore';
 import { getAnimeDetails, resolveAnime } from '../providers/catalogService';
 import { getBookmarks, subscribeLibraryChanges, toggleBookmark } from '../services/historyService';
@@ -30,6 +33,8 @@ const PreviewCard: React.FC<{ anime: AnimeItem; onOpenDetails: (anime: AnimeItem
   const [genres, setGenres] = useState<string[]>(anime.genres ?? []);
   const [loadingDetails, setLoadingDetails] = useState(!anime.description);
   const [saved, setSaved] = useState(false);
+  // Focus moves into the dialog, Tab stays in it, and it returns to the opener on close.
+  const dialogRef = useDialogFocus<HTMLDivElement>(true);
 
   // Description and genres: the title's own, else looked up (best effort).
   useEffect(() => {
@@ -64,6 +69,7 @@ const PreviewCard: React.FC<{ anime: AnimeItem; onOpenDetails: (anime: AnimeItem
 
   return createPortal(
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={anime.title}
@@ -132,6 +138,16 @@ const PreviewCard: React.FC<{ anime: AnimeItem; onOpenDetails: (anime: AnimeItem
             >
               {saved ? <Check size={18} /> : <Bookmark size={18} />}
               <span>My List</span>
+            </button>
+            {/* Never suggested again in the personal rails (Because You Watched, Top Picks). */}
+            <button
+              onClick={() => { hapticMedium(); dismiss(NOT_INTERESTED_KEY, anime.id); if (resolved.id !== anime.id) dismiss(NOT_INTERESTED_KEY, resolved.id); closePreview(); }}
+              className="interactive glass-pill"
+              aria-label="Not interested: stop suggesting this"
+              title="Not interested"
+              style={{ padding: '12px 14px', borderRadius: 'var(--radius-md)', display: 'flex', alignItems: 'center', color: 'var(--text-primary)' }}
+            >
+              <ThumbsDown size={18} />
             </button>
           </div>
 

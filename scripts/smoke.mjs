@@ -55,9 +55,14 @@ await step('home shows a clear offline state with Try again', async () => {
   await page.getByText(/try again/i).first().waitFor({ timeout: 15000 });
   await page.screenshot({ path: 'smoke-shots/home.png' });
 });
+// First launch asks for favourite genres in a modal that (correctly) blocks the dock until answered.
+await step('first-run genre picker can be skipped', async () => {
+  await page.getByRole('button', { name: 'Skip' }).click({ timeout: 8000 });
+  await page.getByText(/welcome to anistream/i).waitFor({ state: 'detached', timeout: 5000 });
+});
 for (const tab of ['Search', 'Library', 'Settings', 'Home']) {
   await step(`tab ${tab}`, async () => {
-    await page.getByText(tab, { exact: true }).last().click();
+    await page.getByText(tab, { exact: true }).last().click({ timeout: 8000 });
     await page.waitForTimeout(1200);
     if ((await visibleText()) < 20) throw new Error('screen is blank');
     await page.screenshot({ path: `smoke-shots/${tab.toLowerCase()}.png` });

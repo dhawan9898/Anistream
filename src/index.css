@@ -733,3 +733,137 @@ body {
 :root[data-glass="clear"] [data-modal-root="true"][aria-label="Categories"] {
   background-color: var(--clear-modal-scrim) !important;
 }
+
+/* ---- Update notice (App.tsx): above the dock, Home only ---- */
+.update-banner {
+  position: fixed;
+  left: 16px;
+  right: 16px;
+  bottom: calc(var(--safe-bottom) + 88px);
+  z-index: 45;
+  max-width: 420px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 8px 8px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-lg);
+}
+
+.update-banner-cta {
+  min-height: 40px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 10px;
+  background: var(--accent-primary);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.update-banner-close {
+  width: 44px;
+  height: 44px;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* ---- What's new (App.tsx) ---- */
+.whats-new-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: rgba(0, 0, 0, 0.78);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(var(--safe-top) + 24px) 24px calc(var(--safe-bottom) + 24px);
+}
+
+.whats-new-card {
+  max-width: 380px;
+  width: 100%;
+  border-radius: 16px;
+  padding: 22px;
+  background: var(--bg-card, var(--bg-surface));
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.7);
+}
+
+/* Pull-to-refresh bubble (HomeScreen), same as CineStream's. */
+.ptr-indicator {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  z-index: 60;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  background: var(--accent-gradient);
+  box-shadow: 0 8px 24px var(--accent-shadow);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--dur-base) ease;
+}
+
+.ptr-indicator.spinning svg { animation: spin 0.8s linear infinite; }
+
+/* ---- Wide screens: sheets become centered dialogs, not bottom-pinned strips ---- */
+@media (min-width: 700px) {
+  .onboarding-scrim { align-items: center !important; padding: 24px; }
+  .onboarding-sheet {
+    border: 1px solid var(--border-subtle) !important;
+    border-radius: var(--radius-xl) !important;
+    padding-bottom: 24px !important;
+    max-height: 88vh !important;
+  }
+}
+
+/* ---- Visual polish ---- */
+:root, :root[data-theme="dark"], :root[data-theme="obsidian"], :root[data-theme="slate"] { color-scheme: dark; }
+:root[data-theme="light"] { color-scheme: light; }
+
+/* Balanced headings: no orphaned last word on titles that wrap. */
+h1, h2, h3 { text-wrap: balance; }
+p { text-wrap: pretty; }
+
+/* Rails settle on a poster edge after a swipe instead of stopping mid-card. */
+.rail { scroll-snap-type: x proximity; scroll-padding-inline: 20px; }
+.rail > * { scroll-snap-align: start; }
+
+/* Keyboard focus on cards follows their rounded shape. */
+.card-bouncy:focus-visible { outline-offset: 3px; border-radius: var(--radius-md); }
+
+/* Rails inside a column-flex screen must keep their natural height; without this the
+   Search chip row was squeezed to a 20px sliver and its pills were clipped. */
+.rail { flex-shrink: 0; }
+
+/* Top Searches: a single full-width column looked stretched on tablets and desktops. */
+.top-search-list { display: grid; grid-template-columns: 1fr; gap: 10px; }
+@media (min-width: 720px) { .top-search-list { grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); } }
+
+/* Detail screen on wide windows: a 1300px Play bar and tab strip look stretched, so cap them. */
+@media (min-width: 900px) {
+  .detail-play { max-width: 420px; }
+  .detail-tabs { max-width: 560px; }
+  .hero-play { max-width: 280px; }
+}
+
+/* Settings: keep the rows a readable width on wide windows instead of spanning the whole screen. */
+@media (min-width: 900px) {
+  .settings-body { max-width: 760px; margin-left: 20px; }
+}

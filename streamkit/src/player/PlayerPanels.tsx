@@ -3,6 +3,7 @@
 // state of their own: VideoPlayer owns it and passes values and callbacks in.
 import React from 'react';
 import { Check, X } from 'lucide-react';
+import { useDialogFocus } from '../ui/useDialogFocus.ts';
 import type { PlayerSubtitleTrack, PlayerQuality, PlayerEpisode } from './types.ts';
 import { PLAYBACK_SPEEDS } from './playerUtils.ts';
 
@@ -14,8 +15,14 @@ interface SpeedPanelProps {
   onClose: () => void;
 }
 
-export const SpeedPanel: React.FC<SpeedPanelProps> = ({ playbackRate, onChange, onClose }) => (
+export const SpeedPanel: React.FC<SpeedPanelProps> = ({ playbackRate, onChange, onClose }) => {
+  const ref = useDialogFocus<HTMLDivElement>(true);
+  return (
   <div
+    ref={ref}
+    role="dialog"
+    aria-modal="true"
+    aria-label="Playback speed"
     className="nf-panel"
     onClick={(e) => { e.stopPropagation(); onClose(); }}
     onTouchStart={stop}
@@ -32,6 +39,7 @@ export const SpeedPanel: React.FC<SpeedPanelProps> = ({ playbackRate, onChange, 
           <button
             key={rate}
             onClick={() => onChange(rate)}
+            aria-pressed={rate === playbackRate}
             className={`nf-speed-stop ${rate === playbackRate ? 'active' : ''}`}
           >
             <span className="nf-speed-dot" />
@@ -41,7 +49,8 @@ export const SpeedPanel: React.FC<SpeedPanelProps> = ({ playbackRate, onChange, 
       </div>
     </div>
   </div>
-);
+  );
+};
 
 interface OptionProps {
   active: boolean;
@@ -51,8 +60,8 @@ interface OptionProps {
 }
 
 const Option: React.FC<OptionProps> = ({ active, disabled, onClick, children }) => (
-  <button disabled={disabled} onClick={onClick} className={`nf-option ${active ? 'active' : ''}`}>
-    <span className="nf-check">{active && <Check size={18} />}</span>
+  <button disabled={disabled} onClick={onClick} aria-pressed={active} className={`nf-option ${active ? 'active' : ''}`}>
+    <span className="nf-check" aria-hidden="true">{active && <Check size={18} />}</span>
     {children}
   </button>
 );
@@ -69,8 +78,10 @@ interface AudioPanelProps {
 
 export const AudioPanel: React.FC<AudioPanelProps> = ({
   mode, canSwitchMode, onSwitchMode, subtitles, activeSubtitle, onSubtitle, onClose
-}) => (
-  <div className="nf-panel" onClick={stop} onTouchStart={stop} onTouchMove={stop}>
+}) => {
+  const ref = useDialogFocus<HTMLDivElement>(true);
+  return (
+  <div ref={ref} role="dialog" aria-modal="true" aria-label="Audio and subtitles" className="nf-panel" onClick={stop} onTouchStart={stop} onTouchMove={stop}>
     <button onClick={onClose} className="interactive nf-panel-close" aria-label="Close">
       <X size={28} />
     </button>
@@ -102,7 +113,8 @@ export const AudioPanel: React.FC<AudioPanelProps> = ({
       </div>
     </div>
   </div>
-);
+  );
+};
 
 interface QualityPanelProps {
   qualityOptions: PlayerQuality[];
@@ -113,8 +125,10 @@ interface QualityPanelProps {
 
 export const QualityPanel: React.FC<QualityPanelProps> = ({
   qualityOptions, selectedQuality, onQuality, onClose
-}) => (
-  <div className="nf-panel" onClick={stop} onTouchStart={stop} onTouchMove={stop}>
+}) => {
+  const ref = useDialogFocus<HTMLDivElement>(true);
+  return (
+  <div ref={ref} role="dialog" aria-modal="true" aria-label="Video quality" className="nf-panel" onClick={stop} onTouchStart={stop} onTouchMove={stop}>
     <button onClick={onClose} className="interactive nf-panel-close" aria-label="Close">
       <X size={28} />
     </button>
@@ -129,7 +143,8 @@ export const QualityPanel: React.FC<QualityPanelProps> = ({
       </div>
     </div>
   </div>
-);
+  );
+};
 
 interface EpisodePanelProps<E extends PlayerEpisode> {
   animeTitle: string;
@@ -144,8 +159,13 @@ interface EpisodePanelProps<E extends PlayerEpisode> {
 export function EpisodePanel<E extends PlayerEpisode>({
   animeTitle, episodes, currentId, gridRef, onSelect, onClose
 }: EpisodePanelProps<E>) {
+  const ref = useDialogFocus<HTMLDivElement>(true);
   return (
   <div
+    ref={ref}
+    role="dialog"
+    aria-modal="true"
+    aria-label="Episodes"
     className="nf-panel nf-panel-center"
     onClick={(e) => { e.stopPropagation(); onClose(); }}
     onTouchStart={stop}
@@ -170,7 +190,10 @@ export function EpisodePanel<E extends PlayerEpisode>({
             <button
               key={ep.id}
               data-current={isCurrent || undefined}
+              data-autofocus={isCurrent || undefined}
               title={ep.title}
+              aria-label={`Episode ${ep.number}${ep.title && !/^episode\s*\d+$/i.test(ep.title) ? `: ${ep.title}` : ''}${isCurrent ? ' (playing)' : ''}`}
+              aria-current={isCurrent ? 'true' : undefined}
               onClick={() => (isCurrent ? onClose() : onSelect(ep))}
               className={`interactive nf-ep ${isCurrent ? 'active' : ''}`}
             >

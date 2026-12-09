@@ -243,18 +243,43 @@ export async function getBookmarks(): Promise<AnimeItem[]> {
   }
 }
 
+// Saved settings come from disk, a backup file or another device (cloud sync): every field is
+// checked, and one with the wrong type falls back to its default instead of reaching the player
+// (an unknown defaultMode, a string where a boolean belongs, ...).
+export function sanitizePreferences(raw: unknown): UserPreferences {
+  const r = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+  const d = DEFAULT_PREFERENCES;
+  const bool = (v: unknown, fallback: boolean | undefined) => (typeof v === 'boolean' ? v : fallback);
+  const oneOf = <T extends string>(v: unknown, options: readonly T[], fallback: T | undefined): T | undefined =>
+    (typeof v === 'string' && (options as readonly string[]).includes(v) ? (v as T) : fallback);
+  const prefs: UserPreferences = {
+    defaultQuality: typeof r.defaultQuality === 'string' && r.defaultQuality.length <= 16 ? r.defaultQuality : d.defaultQuality,
+    defaultMode: oneOf(r.defaultMode, ['sub', 'dub'] as const, d.defaultMode) ?? 'sub',
+    autoSkipIntro: bool(r.autoSkipIntro, d.autoSkipIntro) ?? false,
+    autoPlayNext: bool(r.autoPlayNext, d.autoPlayNext) ?? true,
+    subtitlesEnabled: bool(r.subtitlesEnabled, d.subtitlesEnabled),
+    aspectRatio: oneOf(r.aspectRatio, ['fit', 'crop', 'fill'] as const, d.aspectRatio),
+    downloadQuality: oneOf(r.downloadQuality, ['1080', '720', '480'] as const, d.downloadQuality),
+    autoDownloadNext: typeof r.autoDownloadNext === 'number' && isFinite(r.autoDownloadNext)
+      ? Math.max(0, Math.min(5, Math.round(r.autoDownloadNext))) : d.autoDownloadNext,
+    autoDownloadWifiOnly: bool(r.autoDownloadWifiOnly, d.autoDownloadWifiOnly),
+    deleteWatched: bool(r.deleteWatched, d.deleteWatched),
+    prefsVersion: typeof r.prefsVersion === 'number' ? r.prefsVersion : (Object.keys(r).length ? 1 : PREFS_VERSION)
+  };
+  // Copies saved before v2 carry the old "on" default for Auto-Skip Intro
+  // (it was persisted by any unrelated settings change): reset it once.
+  if ((prefs.prefsVersion ?? 1) < PREFS_VERSION) {
+    prefs.autoSkipIntro = false;
+    prefs.prefsVersion = PREFS_VERSION;
+  }
+  return prefs;
+}
+
 export async function getUserPreferences(): Promise<UserPreferences> {
   try {
     const { value } = await Preferences.get({ key: PREFERENCES_KEY });
     if (!value) return DEFAULT_PREFERENCES;
-    const stored = { ...DEFAULT_PREFERENCES, ...JSON.parse(value) } as UserPreferences;
-    // Copies saved before v2 carry the old "on" default for Auto-Skip Intro
-    // (it was persisted by any unrelated settings change): reset it once.
-    if ((stored.prefsVersion ?? 1) < PREFS_VERSION) {
-      stored.autoSkipIntro = false;
-      stored.prefsVersion = PREFS_VERSION;
-    }
-    return stored;
+    return sanitizePreferences(JSON.parse(value));
   } catch {
     return DEFAULT_PREFERENCES;
   }
@@ -289,12 +314,25 @@ export function isEpisodeFinished(item: Pick<WatchHistoryItem, 'currentTime' | '
 
 const TITLE_MODES_KEY = 'anistream_title_modes';
 
+// Title id -> 'sub' | 'dub'. Anything else in the stored value is dropped: a stored "null" or array
+// used to make every later save throw (silently), so the choice was never remembered again.
+export function parseTitleModes(value: string | null | undefined): Record<string, 'sub' | 'dub'> {
+  const out: Record<string, 'sub' | 'dub'> = {};
+  if (!value) return out;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return out;
+    for (const [id, mode] of Object.entries(parsed as Record<string, unknown>)) {
+      if (mode === 'sub' || mode === 'dub') out[id] = mode;
+    }
+  } catch { /* unreadable: start over */ }
+  return out;
+}
+
 export async function getTitlePreferredMode(animeId: string): Promise<'sub' | 'dub' | null> {
   try {
     const { value } = await Preferences.get({ key: TITLE_MODES_KEY });
-    if (!value) return null;
-    const map = JSON.parse(value);
-    return map[animeId] || null;
+    return parseTitleModes(value)[animeId] ?? null;
   } catch {
     return null;
   }
@@ -304,10 +342,11 @@ export function saveTitlePreferredMode(animeId: string, mode: 'sub' | 'dub'): Pr
   return serialized(async () => {
     try {
       const { value } = await Preferences.get({ key: TITLE_MODES_KEY });
-      const map = value ? JSON.parse(value) : {};
+      const map = parseTitleModes(value);
+      if (map[animeId] === mode) return;
       map[animeId] = mode;
       await Preferences.set({ key: TITLE_MODES_KEY, value: JSON.stringify(map) });
-    } catch {}
+    } catch { /* not remembered this time */ }
   });
 }
 
@@ -319,7 +358,7 @@ export interface AniStreamBackupData {
   bookmarks: AnimeItem[];
   preferences?: UserPreferences;
   titleModes?: Record<string, 'sub' | 'dub'>;
-  episodeLog?: Record<string, EpisodeProgress>;
+  episodeLog?: WatchHistoryItem[];
 }
 
 export async function exportBackup(): Promise<string> {
@@ -332,14 +371,10 @@ export async function exportBackup(): Promise<string> {
   let titleModes: Record<string, 'sub' | 'dub'> = {};
   try {
     const { value } = await Preferences.get({ key: TITLE_MODES_KEY });
-    if (value) titleModes = JSON.parse(value);
-  } catch {}
+    titleModes = parseTitleModes(value);
+  } catch { /* none */ }
 
-  let episodeLog: Record<string, EpisodeProgress> = {};
-  try {
-    const { value } = await Preferences.get({ key: EPISODE_LOG_KEY });
-    if (value) episodeLog = JSON.parse(value);
-  } catch {}
+  const episodeLog = await readEpisodeLog();
 
   const data: AniStreamBackupData = {
     version: 1,
@@ -354,10 +389,16 @@ export async function exportBackup(): Promise<string> {
   return JSON.stringify(data, null, 2);
 }
 
-export async function importBackup(jsonStr: string): Promise<boolean> {
+// Runs on the same queue as every other write: cloud sync imports while progress is being saved,
+// and the two read-modify-writes used to interleave.
+export function importBackup(jsonStr: string): Promise<boolean> {
+  return serialized(() => importBackupNow(jsonStr));
+}
+
+async function importBackupNow(jsonStr: string): Promise<boolean> {
   try {
     const data = JSON.parse(jsonStr) as Partial<AniStreamBackupData>;
-    if (!data || typeof data !== 'object') return false;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
     if (data.app && data.app !== 'AniStream') {
       throw new Error(`Invalid backup file: created by ${data.app}`);
     }
@@ -373,15 +414,17 @@ export async function importBackup(jsonStr: string): Promise<boolean> {
     }
 
     if (data.preferences && typeof data.preferences === 'object') {
-      await Preferences.set({ key: PREFERENCES_KEY, value: JSON.stringify(data.preferences) });
+      await Preferences.set({ key: PREFERENCES_KEY, value: JSON.stringify(sanitizePreferences(data.preferences)) });
     }
 
     if (data.titleModes && typeof data.titleModes === 'object') {
-      await Preferences.set({ key: TITLE_MODES_KEY, value: JSON.stringify(data.titleModes) });
+      await Preferences.set({ key: TITLE_MODES_KEY, value: JSON.stringify(parseTitleModes(JSON.stringify(data.titleModes))) });
     }
 
-    if (data.episodeLog && typeof data.episodeLog === 'object') {
-      await Preferences.set({ key: EPISODE_LOG_KEY, value: JSON.stringify(data.episodeLog) });
+    // The log is a list of history entries (older backups typed it as a map; those are dropped).
+    if (Array.isArray(data.episodeLog)) {
+      const valid = (data.episodeLog as unknown[]).filter(isHistoryItem).slice(0, EPISODE_LOG_MAX);
+      await Preferences.set({ key: EPISODE_LOG_KEY, value: JSON.stringify(valid) });
     }
 
     notifyLibraryChanged();

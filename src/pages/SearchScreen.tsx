@@ -1,13 +1,16 @@
 // SearchScreen.tsx - Apple-style Spotlight search with quick topic chips,
 // fluid squircle rows, and rapid live results.
 import React, { useState, useEffect, useRef } from 'react';
-import { Search as SearchIcon, X, Loader2, ArrowLeft, Play, Sparkles } from 'lucide-react';
+import { Search as SearchIcon, X, Loader2, ArrowLeft, Play } from 'lucide-react';
+import { SearchChips } from 'streamkit/ui/SearchChips.tsx';
+import { addRecentSearch, clearRecentSearches, getRecentSearches } from 'streamkit/core/recentSearches.ts';
 import { getTrendingAnime, searchAnimeLive, type AnimeItem } from '../providers/aniCliCore';
 import { FadeImage } from 'streamkit/ui/FadeImage.tsx';
 import { ErrorState } from 'streamkit/ui/ErrorState.tsx';
 import { PosterCard } from '../components/PosterCard';
 import { hapticLight, hapticSelection } from '../services/hapticsService';
 
+const RECENT_KEY = 'anistream_recent_searches';
 const QUICK_TAGS = ['Solo Leveling', 'Jujutsu Kaisen', 'One Piece', 'Demon Slayer', 'Bleach', 'Chainsaw Man'];
 
 interface SearchScreenProps {
@@ -15,11 +18,14 @@ interface SearchScreenProps {
   active: boolean;
   onBack: () => void;
   onSelectAnime: (anime: AnimeItem) => void;
+  // A search asked for from outside (a link from MangaPill); a new nonce runs it again.
+  requestedQuery?: { text: string; nonce: number } | null;
 }
 
 export const SearchScreen: React.FC<SearchScreenProps> = ({
   active,
   onBack,
+  requestedQuery,
   onSelectAnime
 }) => {
   // Shown while the box is empty, like Netflix/Apple "Top Searches".
@@ -81,6 +87,16 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
       if (seq === searchSeq.current) setLoading(false);
     }
   };
+
+  // The viewer's own recent searches (kept on the device), remembered when a result is opened or
+  // Search is pressed.
+  const [recent, setRecent] = useState<string[]>(() => getRecentSearches(RECENT_KEY));
+  const remember = (text: string) => { if (text.trim()) setRecent(addRecentSearch(RECENT_KEY, text)); };
+
+  useEffect(() => {
+    if (requestedQuery?.text) handleSearch(requestedQuery.text, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedQuery?.nonce]);
 
   const handleSearch = (searchTerm: string, immediate = true) => {
     setQuery(searchTerm);
@@ -159,6 +175,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
             aria-label="Search anime"
             enterKeyHint="search"
             onChange={(e) => handleSearch(e.target.value, false)}
+            onKeyDown={(e) => { if (e.key === 'Enter') remember(query); }}
             style={{
               flex: 1,
               backgroundColor: 'transparent',
@@ -191,31 +208,14 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
         </div>
       </div>
 
-      {/* Quick Search Suggestions Chips */}
+      {/* Recent searches, then popular titles to fill the row */}
       {!query && (
-        <div className="rail" style={{ gap: '8px', padding: '14px 20px 6px 20px' }}>
-          {QUICK_TAGS.map(tag => (
-            <button
-              key={tag}
-              onClick={() => { hapticSelection(); handleSearch(tag, true); }}
-              className="interactive glass-pill"
-              style={{
-                padding: '7px 14px',
-                borderRadius: 'var(--radius-pill)',
-                fontSize: '12px',
-                fontWeight: 600,
-                color: 'var(--text-primary)',
-                whiteSpace: 'nowrap',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px'
-              }}
-            >
-              <Sparkles size={12} color="var(--accent-primary)" />
-              <span>{tag}</span>
-            </button>
-          ))}
-        </div>
+        <SearchChips
+          recent={recent}
+          suggestions={QUICK_TAGS}
+          onPick={text => { hapticSelection(); handleSearch(text, true); }}
+          onClearRecent={() => { hapticSelection(); clearRecentSearches(RECENT_KEY); setRecent([]); }}
+        />
       )}
 
       {loading ? (
@@ -228,7 +228,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
           <h2 style={{ fontSize: '18px', fontWeight: 800, color: 'var(--text-primary)', marginBottom: '14px', letterSpacing: '-0.3px' }}>
             Top Searches
           </h2>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <div className="top-search-list">
             {topSearches.length === 0 && topStatus === 'loading' && Array.from({ length: 6 }).map((_, i) => (
               <div key={i} className="skeleton" style={{ height: '72px', borderRadius: 'var(--radius-md)' }} />
             ))}
@@ -238,7 +238,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
             {topSearches.map(anime => (
               <button
                 key={anime.id}
-                onClick={() => onSelectAnime(anime)}
+                onClick={() => { remember(query); onSelectAnime(anime); }}
                 className="interactive card-bouncy glass-panel"
                 style={{
                   display: 'flex',

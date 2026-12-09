@@ -54,7 +54,9 @@ export async function checkForUpdate(
     headers: {
       Accept: 'application/vnd.github.v3+json',
       'User-Agent': 'AniStream-App'
-    }
+    },
+    // Without a limit a stalled connection left the update check pending forever.
+    signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(15_000) : undefined
   });
 
   if (!res.ok) {
