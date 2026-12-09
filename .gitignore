@@ -40,3 +40,5 @@ android/app/release.keystore
 
 # Screenshots written by `npm run smoke`
 smoke-shots/
+smoke-shots/
+e2e-shots/
