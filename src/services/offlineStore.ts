@@ -35,11 +35,14 @@ function openDb(): Promise<IDBDatabase | null> {
         const db = request.result;
         // Another tab/version asked to upgrade: let go so it can.
         db.onversionchange = () => { db.close(); dbPromise = null; };
+        db.onclose = () => { dbPromise = null; };
         resolve(db);
       };
-      request.onerror = () => resolve(null);
-      request.onblocked = () => resolve(null);
+      // Not remembered as "unavailable" for good: a blocked or failed open is tried again next call.
+      request.onerror = () => { dbPromise = null; resolve(null); };
+      request.onblocked = () => { dbPromise = null; resolve(null); };
     } catch {
+      dbPromise = null;
       resolve(null);
     }
   });

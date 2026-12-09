@@ -4,6 +4,8 @@ import { Capacitor } from '@capacitor/core';
 import { fetchTimed } from 'streamkit/core/http.ts';
 import { resolveHedged } from 'streamkit/providers/hedged.ts';
 import { MAX_STALE_MS, isOffline, readPersisted, writePersisted } from '../services/persistentCache.ts';
+import { recordAttempt } from 'streamkit/core/sourceStatus.ts';
+import { isServerDisabled } from './serverSwitch.ts';
 
 export interface AnimeItem {
   id: string;          // e.g. "solo-leveling-season-2-arise-from-the-shadow-19413"
@@ -182,6 +184,18 @@ export function fetchSiteHtml(path: string): Promise<string> {
   }));
 }
 
+// Pull to refresh: browse pages saved before this moment are no longer "fresh", so the next load
+// asks the network. They still stand in when the network fails, so refreshing offline loses nothing.
+let browseRefreshedAt = 0;
+
+/** Drops the cached browse pages (home feed, genre listings) so they load again from the site. */
+export function refreshBrowsePages(): void {
+  browseRefreshedAt = Date.now();
+  for (const key of [...responseCache.keys()]) {
+    if (key.startsWith('html:') && !key.startsWith('html:/search')) responseCache.delete(key);
+  }
+}
+
 // Disk layer under the in-memory cache: a copy younger than ttlMs is used
 // as is (instant cold start); otherwise the network is asked, and if that
 // fails the last saved copy (up to MAX_STALE_MS old) stands in.
@@ -189,15 +203,22 @@ async function loadPersisted(
   key: string,
   ttlMs: number,
   persist: boolean,
-  load: () => Promise<string>
+  load: () => Promise<string>,
+  // False for an answer that is not worth keeping (an empty episode list from a site hiccup): it is
+  // not saved, and a saved copy, when there is one, is served instead.
+  worthKeeping: (value: string) => boolean = () => true
 ): Promise<string> {
   const saved = persist ? await readPersisted(key) : null;
-  if (saved && Date.now() - saved.savedAt < ttlMs) return saved.value;
+  if (saved && Date.now() - saved.savedAt < ttlMs && saved.savedAt >= browseRefreshedAt) return saved.value;
   // No connection: use the saved copy right away instead of waiting for the
   // request to time out.
   if (saved && isOffline() && Date.now() - saved.savedAt < MAX_STALE_MS) return saved.value;
   try {
     const fresh = await load();
+    if (!worthKeeping(fresh)) {
+      if (saved && worthKeeping(saved.value) && Date.now() - saved.savedAt < MAX_STALE_MS) return saved.value;
+      return fresh;
+    }
     if (persist) writePersisted(key, fresh);
     return fresh;
   } catch (err) {
@@ -209,18 +230,41 @@ async function loadPersisted(
   }
 }
 
+// The site's pages carry <link rel="preload|modulepreload|stylesheet"> tags for its own scripts and
+// styles. Chromium (and so the Android WebView) fetches those even from a DOMParser document that is
+// never shown, so every parsed page downloaded the site's JS/CSS bundles in the background. Only
+// the markup is needed: links, scripts, styles and iframes are dropped before parsing.
+export function stripInertTags(html: string): string {
+  return html
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<style\b[\s\S]*?<\/style\s*>/gi, '')
+    .replace(/<(?:link|meta|base|iframe)\b[^>]*>/gi, '');
+}
+
+/** Parses a page of the site (or a fragment of one) without fetching anything it references. */
+export function parseHtml(html: string): Document {
+  return new DOMParser().parseFromString(stripInertTags(html), 'text/html');
+}
+
 export function decodeHtmlEntities(str: string): string {
   if (!str) return "";
-  return str
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#039;/g, "'")
-    .replace(/&apos;/g, "'")
-    .replace(/&#x27;/g, "'")
-    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+  const fromCode = (code: number, raw: string) => {
+    // An out-of-range reference (&#99999999;) would throw: leave it as written.
+    if (!Number.isInteger(code) || code < 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return raw;
+    return String.fromCodePoint(code);
+  };
+  // One pass, so "&amp;lt;" becomes "&lt;" (not "<"), and &#x1F600; keeps its surrogate pair.
+  return str.replace(/&(?:amp|lt|gt|quot|apos|#039|#x27|#(\d+)|#x([0-9a-fA-F]+));/g, (m, dec, hex) => {
+    if (dec !== undefined) return fromCode(Number(dec), m);
+    if (hex !== undefined) return fromCode(parseInt(hex, 16), m);
+    switch (m) {
+      case '&amp;': return '&';
+      case '&lt;': return '<';
+      case '&gt;': return '>';
+      case '&quot;': return '"';
+      default: return "'";
+    }
+  });
 }
 
 // Live search only - no curated/mock fallback. Throws on network failure.
@@ -250,9 +294,8 @@ export async function getTrendingAnime(): Promise<AnimeItem[]> {
 
 // Parse HTML search results matching ani-cli regex patterns
 export function parseSearchResults(html: string): AnimeItem[] {
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(html, "text/html");
-  
+  const doc = parseHtml(html);
+
   // Cut off sidebar like ani-cli does: `sed '/id="main-sidebar"/,$d'`
   const sidebar = doc.getElementById("main-sidebar");
   if (sidebar && sidebar.parentNode) {
@@ -315,14 +358,27 @@ function parseTypeBadge(el: Element): string {
   return "TV";
 }
 
+// True for the site's own host and its mirrors under the same name: the site moves between domains
+// (hianime.at now redirects to hianime.fm) and its pages then link to the new one with absolute URLs.
+export function isSiteHost(hostname: string, siteHost: string = REMOTE_HOST): boolean {
+  const name = (h: string) => h.toLowerCase().replace(/^www\./, '');
+  let site: string;
+  try { site = name(new URL(siteHost).hostname); } catch { return false; }
+  const host = name(hostname);
+  if (host === site) return true;
+  const label = (h: string) => h.split('.')[0];
+  // Same first label and a single-label suffix (hianime.at / hianime.fm), never a subdomain trick
+  // such as hianime.evil.example.
+  return host.split('.').length === 2 && site.split('.').length === 2 && label(host) === label(site);
+}
+
 // Site-relative path of a link on the streaming site ("" when not a link
 // to the site itself).
 export function sitePathOf(href: string): string {
   if (!href) return "";
   try {
     const url = new URL(href, REMOTE_HOST);
-    const host = url.hostname.replace(/^www\./, '');
-    if (host !== new URL(REMOTE_HOST).hostname && !url.pathname.startsWith('/api-hianime')) return "";
+    if (!isSiteHost(url.hostname) && !url.pathname.startsWith('/api-hianime')) return "";
     return url.pathname.replace(/^\/api-hianime/, '');
   } catch {
     return "";
@@ -336,11 +392,32 @@ export function sitePathOf(href: string): string {
 export function getEpisodes(animeId: string): Promise<EpisodeItem[]> {
   const normId = animeId.includes("-") ? (animeId.split("-").pop() || animeId) : animeId;
   const cacheKey = `episodes:${normId}`;
-  return cached(cacheKey, EPISODE_LIST_TTL_MS, async () => {
+  const pending = cached(cacheKey, EPISODE_LIST_TTL_MS, async () => {
     const json = await loadPersisted(cacheKey, EPISODE_LIST_TTL_MS, true,
-      async () => JSON.stringify(await loadEpisodes(animeId)));
-    return JSON.parse(json) as EpisodeItem[];
+      async () => JSON.stringify(await loadEpisodes(animeId)),
+      value => value !== '[]');
+    return parseEpisodeList(json);
   });
+  // An empty list (an upcoming title, or the site answering nothing for a moment) is not kept for the
+  // cache's ten minutes: the next visit asks again instead of showing "no episodes" until then.
+  pending.then(list => {
+    if (list.length === 0 && responseCache.get(cacheKey)?.value === pending) responseCache.delete(cacheKey);
+  }, () => undefined);
+  return pending;
+}
+
+// A saved episode list is read back from disk: a damaged copy must not reach the screens, which
+// call string methods on every entry.
+export function parseEpisodeList(json: string): EpisodeItem[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    throw new Error('The saved episode list is unreadable');
+  }
+  if (!Array.isArray(parsed)) throw new Error('The saved episode list is unreadable');
+  return parsed.filter((e): e is EpisodeItem =>
+    !!e && typeof e === 'object' && typeof (e as EpisodeItem).id === 'string' && typeof (e as EpisodeItem).number === 'string');
 }
 
 async function loadEpisodes(animeId: string): Promise<EpisodeItem[]> {
@@ -368,11 +445,12 @@ async function loadEpisodes(animeId: string): Promise<EpisodeItem[]> {
     throw new Error(`Episodes fetch failed with HTTP ${res.status}`);
   }
 
-  const data = await res.json();
-  if (!data.html) return [];
+  // A firewall or error page instead of JSON is a failure, not "this title has no episodes".
+  const data = await res.json().catch(() => null) as { html?: unknown } | null;
+  if (!data || typeof data !== 'object') throw new Error('Episodes fetch returned an unexpected answer');
+  if (typeof data.html !== 'string' || !data.html) return [];
 
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(data.html, "text/html");
+  const doc = parseHtml(data.html);
   const epItems = doc.querySelectorAll(".ep-item");
   const episodes: EpisodeItem[] = [];
 
@@ -385,7 +463,19 @@ async function loadEpisodes(animeId: string): Promise<EpisodeItem[]> {
     }
   });
 
-  return episodes.sort((a, b) => parseFloat(a.number) - parseFloat(b.number));
+  return sortEpisodes(episodes);
+}
+
+/**
+ * Episodes in number order. Entries without a number ("SP", "OVA") keep their place after the
+ * numbered ones: comparing NaN made the order depend on the engine's sort, so lists came out mixed.
+ */
+export function sortEpisodes(episodes: EpisodeItem[]): EpisodeItem[] {
+  const num = (e: EpisodeItem) => { const n = parseFloat(e.number); return Number.isFinite(n) ? n : Number.POSITIVE_INFINITY; };
+  return episodes
+    .map((e, i) => ({ e, i, n: num(e) }))
+    .sort((a, b) => (a.n === b.n ? a.i - b.i : a.n - b.n))
+    .map(x => x.e);
 }
 
 export async function decryptToken(enc: string): Promise<string> {
@@ -466,10 +556,10 @@ export async function getEpisodeStream(
     if (!isDataId) {
       let numericAnimeId = (animeId || animeTitleOrId).includes("-") ? (animeId || animeTitleOrId).split("-").pop() : "";
       if (!numericAnimeId || !/^\d+$/.test(numericAnimeId)) {
-        const found = await searchAnime(animeTitleOrId);
-        if (found.length > 0) {
-          numericAnimeId = found[0].id.split("-").pop() || "";
-        }
+        // Only the very same title counts: the first search result can be a different show
+        // (a sequel, a spin-off), which would play the wrong episode.
+        const same = pickSameTitle(await searchAnime(animeTitleOrId), animeTitleOrId);
+        numericAnimeId = same?.id.split("-").pop() || "";
       }
       if (numericAnimeId && /^\d+$/.test(numericAnimeId)) {
         const list = await getEpisodes(numericAnimeId);
@@ -479,6 +569,11 @@ export async function getEpisodeStream(
         if (match && match.id) {
           targetEpisodeId = match.id;
         }
+      }
+      // Still an episode number, not the site's episode id: asking the servers endpoint with it
+      // would return whatever episode of whatever show has that id.
+      if (!/^\d{4,}$/.test(targetEpisodeId)) {
+        throw new SourceUnavailableError(`Episode ${episodeIdOrNumber} could not be found for this title`);
       }
     }
 
@@ -509,6 +604,14 @@ export async function getEpisodeStream(
   // clip) - the caller shows an error with Retry instead.
   console.error(`[aniCliCore] All stream sources failed for "${animeTitleOrId}" ep ${episodeIdOrNumber} (${mode})`);
   throw new SourceUnavailableError(`No ${mode} server could play episode ${episodeIdOrNumber}`);
+}
+
+/** The search result that is the same title as `query` (slug or name), never just the first one. */
+export function pickSameTitle(results: AnimeItem[], query: string): AnimeItem | undefined {
+  const norm = (s: string) => s.toLowerCase().replace(/-[0-9]+$/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const want = norm(query);
+  if (!want) return undefined;
+  return results.find(r => norm(r.id) === want) ?? results.find(r => norm(r.title) === want);
 }
 
 // Thrown when no server can serve an episode right now.
@@ -550,7 +653,7 @@ export function resolveFirstServer(
 // audio type, or - only when the episode has none of that type at all -
 // whatever servers exist (better than nothing; the player labels the mode).
 function pickServerHashes(serversHtml: string, mode: 'sub' | 'dub'): string[] {
-  const doc = new DOMParser().parseFromString(serversHtml, "text/html");
+  const doc = parseHtml(serversHtml);
   const hashesOf = (selector: string) => Array.from(doc.querySelectorAll(selector))
     .map(el => el.getAttribute("data-hash") || "")
     .filter(Boolean);
@@ -610,9 +713,29 @@ function parseSubtitleTracks(tracks: unknown): SubtitleTrack[] {
 
 // Resolves one server entry (base64 embed URL) to a playable stream, or
 // null when that server doesn't yield one.
+/** Settings -> Source status (per server host); see streamkit/core/sourceStatus. */
+export const SOURCE_STATUS_KEY = 'anistream:source-status';
+
+// Each server attempt is timed and noted for Source status; servers switched off remotely
+// (site-config.json "disabledServers") are skipped without a request.
 async function resolveEmbed(hash: string, episodeId: string, mode: 'sub' | 'dub'): Promise<StreamSource | null> {
   const embedUrl = decodeEmbedUrl(hash);
   if (!embedUrl) return null;
+  let host = '';
+  try { host = new URL(embedUrl).hostname; } catch { return null; }
+  if (isServerDisabled(host)) return null;
+  const started = Date.now();
+  try {
+    const source = await resolveEmbedPage(embedUrl, episodeId, mode);
+    recordAttempt(SOURCE_STATUS_KEY, host, !!source, Date.now() - started);
+    return source;
+  } catch (err) {
+    recordAttempt(SOURCE_STATUS_KEY, host, false, Date.now() - started);
+    throw err;
+  }
+}
+
+async function resolveEmbedPage(embedUrl: string, episodeId: string, mode: 'sub' | 'dub'): Promise<StreamSource | null> {
   console.log(`[aniCliCore] episodeId=${episodeId} mode=${mode} resolved embedUrl:`, embedUrl);
   const embedRes = await fetchTimed(embedUrl, {
     headers: {
@@ -633,7 +756,7 @@ async function resolveEmbed(hash: string, episodeId: string, mode: 'sub' | 'dub'
     return sourceFrom(
       src,
       embedOrigin,
-      (Array.isArray(inline.subtitles) ? inline.subtitles : []).map(t => ({ ...t, file: t.src, kind: 'captions' })),
+      (Array.isArray(inline.subtitles) ? inline.subtitles : []).filter(t => !!t && typeof t === 'object').map(t => ({ ...t, file: t.src, kind: 'captions' })),
       parseSkipRange(inline.skip?.intro),
       parseSkipRange(inline.skip?.outro),
       typeof inline.sprite_vtt === 'string' ? inline.sprite_vtt : undefined
@@ -719,7 +842,12 @@ function sourceFrom(
   intro: SkipRange | undefined,
   outro: SkipRange | undefined,
   spriteVtt: string | undefined
-): StreamSource {
+): StreamSource | null {
+  // The address comes from a third-party page: relative ones are resolved against the embed, and
+  // anything but a web address (javascript:, data:, garbage) is not a stream.
+  const streamUrl = toWebUrl(rawStreamUrl, embedOrigin + '/');
+  if (!streamUrl) return null;
+  rawStreamUrl = streamUrl;
   const subtitles = parseSubtitleTracks(tracks);
   return {
     streamUrl: rawStreamUrl,
@@ -738,4 +866,16 @@ function sourceFrom(
     intro,
     outro
   };
+}
+
+/** `raw` as an absolute http(s) address (relative ones resolved against `base`), else null. */
+export function toWebUrl(raw: string, base: string): string | null {
+  const text = raw.trim();
+  if (!text) return null;
+  try {
+    const u = new URL(text, base);
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : null;
+  } catch {
+    return null;
+  }
 }

@@ -23,9 +23,14 @@ import { LONG_RUNNING_EPISODES } from '../providers/seasonService';
 import { getAnimeDetails, hasDub, resolveAnime, type AnimeDetails } from '../providers/catalogService';
 import { PosterCard } from '../components/PosterCard';
 import { DownloadButton } from '../components/DownloadButton';
-import { downloadsSupported, downloadId, startDownload, removeDownload } from '../services/downloadService';
+import { downloadsSupported, downloadId, startDownload, removeDownload, downloadEpisodes, episodesToDownload } from '../services/downloadService';
 import { useDownloads } from '../services/useDownloads';
 import { hapticLight, hapticMedium, hapticSuccess, hapticSelection } from '../services/hapticsService';
+import { Download as DownloadIcon } from 'lucide-react';
+import { EpisodeSkeleton } from 'streamkit/ui/EpisodeSkeleton.tsx';
+import { BookOpen } from 'lucide-react';
+import { CrossApp, mangaSearchLink } from '../plugins/crossAppPlugin';
+import { Capacitor } from '@capacitor/core';
 
 interface AnimeDetailScreenProps {
   anime: AnimeItem;
@@ -74,6 +79,10 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
   // Per-episode thumbnails/synopses (Kitsu), filled in for the visible range.
   const [epInfo, setEpInfo] = useState<Record<string, EpisodeInfo>>({});
   const canDownload = downloadsSupported();
+  // A short note when the sibling app is not installed.
+  const [crossNote, setCrossNote] = useState<string | null>(null);
+  // A season download in progress: how many episodes were handed to the downloader so far.
+  const [bulk, setBulk] = useState<{ done: number; total: number } | null>(null);
   // Whether an English dub exists: undefined until known (the option stays
   // visible meanwhile), false hides it everywhere.
   const [dubAvailable, setDubAvailable] = useState<boolean | undefined>(
@@ -334,7 +343,7 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
   return (
     <div className="screen-scroll" style={{ paddingBottom: '40px', position: 'relative' }}>
       {/* Backdrop */}
-      <div style={{ position: 'relative', width: '100%', height: '280px' }}>
+      <div style={{ position: 'relative', width: '100%', height: 'clamp(250px, 36vh, 380px)' }}>
         <FadeImage
           src={shown.banner || shown.poster}
           alt=""
@@ -373,11 +382,28 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
             <ArrowLeft size={20} />
           </button>
 
+          {resolved && Capacitor.isNativePlatform() && (
+            // The manga of this title in MangaPill (the sibling app), when it is installed.
+            <button
+              onClick={() => {
+                hapticSelection();
+                CrossApp.open({ url: mangaSearchLink(shown.title) })
+                  .then(r => { if (!r.opened) { setCrossNote('Install MangaPill to read the manga'); window.setTimeout(() => setCrossNote(null), 3500); } })
+                  .catch(() => undefined);
+              }}
+              className="interactive glass-pill-dark"
+              aria-label="Read the manga in MangaPill"
+              title="Read the manga"
+              style={{ width: '42px', height: '42px', borderRadius: 'var(--radius-pill)', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 4px 14px rgba(0,0,0,0.45)', color: 'var(--text-primary)', marginLeft: 'auto', marginRight: '10px' }}
+            >
+              <BookOpen size={20} />
+            </button>
+          )}
           {resolved && (
             <button
               onClick={handleBookmarkToggle}
               className="interactive glass-pill-dark"
-              aria-label={isBookmarked ? "In Watchlist" : "Add to Watchlist"}
+              aria-label={isBookmarked ? "In My List" : "Add to My List"}
               style={{
                 width: '42px',
                 height: '42px',
@@ -394,6 +420,11 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
             </button>
           )}
         </div>
+        {crossNote && (
+          <div role="status" style={{ position: 'absolute', top: 'calc(var(--safe-top) + 62px)', right: '20px', zIndex: 5, padding: '8px 12px', borderRadius: 'var(--radius-sm)', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)', fontSize: '12px', fontWeight: 600, boxShadow: 'var(--shadow-sm)' }}>
+            {crossNote}
+          </div>
+        )}
       </div>
 
       <div style={{ padding: '0 20px', marginTop: '-74px', position: 'relative', zIndex: 10 }}>
@@ -434,7 +465,7 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
             <button
               onClick={handlePlay}
               disabled={!resolved || (episodes.length === 0 && !history)}
-              className="interactive"
+              className="interactive detail-play"
               style={{
                 width: '100%',
                 padding: '13px',
@@ -505,7 +536,7 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
 
 
         {/* Tabs - Apple segmented pill control */}
-        <div className="seg-track" style={{ marginBottom: '18px' }}>
+        <div className="seg-track detail-tabs" style={{ marginBottom: '18px' }}>
           {tabs.map(t => {
             const active = activeTab === t.id;
             return (
@@ -603,12 +634,31 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
             {episodesError && !loading ? (
               <ErrorState compact message="Couldn't load the episode list." onRetry={retryEpisodes} />
             ) : loading ? (
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '40px 0', gap: '10px', color: 'var(--text-secondary)' }}>
-                <Loader2 size={24} className="animate-spin" />
-                <span style={{ fontSize: '14px' }}>Fetching episodes...</span>
-              </div>
+              <EpisodeSkeleton />
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                {/* Download the whole season (or the range shown), one episode after another. */}
+                {canDownload && playAnime && (() => {
+                  const left = episodesToDownload(shown.id, listEpisodes, playMode);
+                  if (left === 0 && !bulk) return null;
+                  return (
+                    <button
+                      onClick={() => {
+                        if (bulk) return;
+                        hapticSelection();
+                        setBulk({ done: 0, total: left });
+                        void downloadEpisodes(playAnime, listEpisodes, playMode, (done, total) => setBulk({ done, total }))
+                          .finally(() => setBulk(null));
+                      }}
+                      disabled={!!bulk}
+                      className="interactive glass-pill"
+                      style={{ alignSelf: 'flex-start', padding: '8px 14px', borderRadius: 'var(--radius-pill)', fontSize: '13px', fontWeight: 700, color: 'var(--text-primary)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                    >
+                      <DownloadIcon size={15} aria-hidden="true" />
+                      {bulk ? `Starting downloads ${bulk.done}/${bulk.total}…` : `Download ${left} episode${left === 1 ? '' : 's'}`}
+                    </button>
+                  );
+                })()}
                 {listEpisodes.map((ep) => {
                   const isLastWatched = history?.episodeId === ep.id;
                   const entry = progress[ep.id];
