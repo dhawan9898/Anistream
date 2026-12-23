@@ -50,8 +50,7 @@ export function startErrorCapture(): void {
     url: env.VITE_SUPABASE_URL,
     anonKey: env.VITE_SUPABASE_ANON_KEY,
     version: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '?',
-    device: deviceLabel(),
-    accessToken: () => cloud.accessToken()
+    device: deviceLabel()
   });
 
   // Uncaught errors and unhandled promise rejections anywhere in the app.

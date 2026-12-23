@@ -50,3 +50,24 @@ end $$;
 drop trigger if exists user_data_row_limit on public.user_data;
 create trigger user_data_row_limit before insert on public.user_data
   for each row execute function public.user_data_row_limit();
+
+-- Settings > Account > Delete account. An app cannot delete a sign-in with the public key, so this
+-- does it, for the signed-in person only. Their rows above go with it (on delete cascade). Until this
+-- has been run the apps delete the synced data and sign out everywhere, but the sign-in remains.
+create or replace function public.delete_own_account() returns void
+language plpgsql security definer set search_path = '' as $$
+declare
+  me uuid := auth.uid();
+begin
+  if me is null then
+    raise exception 'Not signed in' using errcode = 'insufficient_privilege';
+  end if;
+  -- Error reports of earlier app versions named the account (see errors.sql).
+  if to_regclass('public.app_errors') is not null then
+    execute 'update public.app_errors set user_id = null where user_id = $1' using me;
+  end if;
+  delete from auth.users where id = me;
+end $$;
+
+revoke all on function public.delete_own_account() from public, anon;
+grant execute on function public.delete_own_account() to authenticated;
