@@ -48,11 +48,12 @@ export const cloud = createCloudSync({
 });
 
 let started = false;
-/** Syncs at launch, when the app comes back to the front, and a few seconds after anything changes. */
+/** Syncs at launch, when the app comes back to the front or online, and a few seconds after anything changes. */
 export function startCloudSync(): void {
   if (started || !cloud.getStatus().configured) return;
   started = true;
   subscribeLibraryChanges(() => cloud.schedule());
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void cloud.syncNow(); });
+  window.addEventListener('online', () => void cloud.syncNow());
   void cloud.syncNow();
 }

@@ -3,7 +3,6 @@ package com.anicli.stream;
 import android.content.Intent;
 import android.net.Uri;
 import androidx.annotation.NonNull;
-import androidx.core.content.FileProvider;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.UnstableApi;
@@ -52,6 +51,8 @@ public class DownloadsPlugin extends Plugin {
     public void load() {
         downloads = MediaDownloads.get(getContext());
         downloads.addListener(listener);
+        // Older versions downloaded updates themselves and left the file behind.
+        io.execute(() -> new File(getContext().getCacheDir(), "update.apk").delete());
     }
 
     @Override
@@ -214,135 +215,34 @@ public class DownloadsPlugin extends Plugin {
             f.delete();
     }
 
-    /** Updates are only ever installed from GitHub releases: https, and a GitHub host. */
-    private static boolean isTrustedApkUrl(String url) {
+    /** Updates are only ever fetched from this project's GitHub releases, over https. */
+    private static boolean isReleaseUrl(String url) {
         try {
             java.net.URI uri = java.net.URI.create(url);
-            String host = uri.getHost();
-            if (!"https".equalsIgnoreCase(uri.getScheme()) || host == null) return false;
-            host = host.toLowerCase(java.util.Locale.ROOT);
-            return host.equals("github.com") || host.endsWith(".github.com")
-                    || host.equals("githubusercontent.com") || host.endsWith(".githubusercontent.com");
+            return "https".equalsIgnoreCase(uri.getScheme()) && "github.com".equalsIgnoreCase(uri.getHost())
+                    && uri.getPath() != null && uri.getPath().startsWith("/dhawan9898/");
         } catch (Exception e) {
             return false;
         }
     }
 
     /**
-     * Download an APK from url and trigger Android package installation sheet.
+     * openUpdate({ url }): hands a release APK to the phone's browser, which downloads it and asks before
+     * installing. The app never installs packages itself, so it needs no install permission.
      */
     @PluginMethod
-    public void downloadAndInstallApk(PluginCall call) {
-        final String apkUrl = call.getString("url");
-        if (apkUrl == null || apkUrl.isEmpty()) {
-            call.reject("url is required");
-            return;
-        }
-        if (!isTrustedApkUrl(apkUrl)) {
+    public void openUpdate(PluginCall call) {
+        final String url = call.getString("url");
+        if (url == null || !isReleaseUrl(url)) {
             call.reject("Updates can only be downloaded from GitHub over https.");
             return;
         }
-
-        io.execute(() -> {
-            try {
-                File cacheDir = getContext().getCacheDir();
-                File apkFile = new File(cacheDir, "update.apk");
-                if (apkFile.exists()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    apkFile.delete();
-                }
-
-                // Follow redirects by hand (GitHub hands the file to its CDN) and only through GitHub hosts
-                // over https, so a tampered link cannot make the app fetch an APK from anywhere else.
-                String currentUrl = apkUrl;
-                HttpURLConnection conn = null;
-                for (int hop = 0; hop < 5; hop++) {
-                    conn = (HttpURLConnection) new URL(currentUrl).openConnection();
-                    conn.setInstanceFollowRedirects(false);
-                    conn.setConnectTimeout(15_000);
-                    conn.setReadTimeout(30_000);
-                    conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AniStream");
-                    conn.connect();
-                    int code = conn.getResponseCode();
-                    if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-                        String next = conn.getHeaderField("Location");
-                        conn.disconnect();
-                        if (next == null || !isTrustedApkUrl(next)) {
-                            call.reject("The update link redirected somewhere that is not GitHub. Will not install.");
-                            return;
-                        }
-                        currentUrl = next;
-                        conn = null;
-                        continue;
-                    }
-                    break;
-                }
-                if (conn == null) {
-                    call.reject("Too many redirects while downloading the update.");
-                    return;
-                }
-
-                long fileLength = conn.getContentLengthLong();
-                // optLong, not call.getLong: a size below 2^31 arrives as an Integer, for which getLong
-                // answers null - unboxing that failed every update with "APK download failed: null".
-                long expectedSize = call.getData().optLong("expectedSize", -1);
-                long targetSize = expectedSize > 0 ? expectedSize : fileLength;
-                long downloaded = 0;
-
-                try (InputStream is = conn.getInputStream(); FileOutputStream fos = new FileOutputStream(apkFile)) {
-                    byte[] buffer = new byte[16384];
-                    int len;
-                    long lastNotify = 0;
-
-                    while ((len = is.read(buffer)) > 0) {
-                        fos.write(buffer, 0, len);
-                        downloaded += len;
-                        long now = System.currentTimeMillis();
-                        long totalForProg = targetSize > 0 ? targetSize : fileLength;
-                        if (now - lastNotify > 200 || (totalForProg > 0 && downloaded >= totalForProg)) {
-                            lastNotify = now;
-                            JSObject progress = new JSObject();
-                            progress.put("bytes", downloaded);
-                            progress.put("total", totalForProg);
-                            float pct = totalForProg > 0 ? (downloaded * 100f / totalForProg) : 0f;
-                            progress.put("percent", Math.round(pct * 10f) / 10f);
-                            notifyListeners("apkUpdateProgress", progress);
-                        }
-                    }
-                } finally {
-                    conn.disconnect();
-                }
-
-                // Verify file size before installing to prevent corrupted or truncated packages
-                if (targetSize > 0 && downloaded < targetSize) {
-                    if (apkFile.exists()) //noinspection ResultOfMethodCallIgnored
-                        apkFile.delete();
-                    call.reject("APK download was truncated (" + downloaded + " of " + targetSize + " bytes). Will not launch installer.");
-                    return;
-                }
-                if (apkFile.length() < 1_000_000L) {
-                    if (apkFile.exists()) //noinspection ResultOfMethodCallIgnored
-                        apkFile.delete();
-                    call.reject("Downloaded file is too small to be a valid APK (" + apkFile.length() + " bytes).");
-                    return;
-                }
-
-                getActivity().runOnUiThread(() -> {
-                    try {
-                        Uri contentUri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", apkFile);
-                        Intent intent = new Intent(Intent.ACTION_VIEW);
-                        intent.setDataAndType(contentUri, "application/vnd.android.package-archive");
-                        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                        getContext().startActivity(intent);
-                        call.resolve();
-                    } catch (Exception e) {
-                        call.reject("Failed to launch package installer: " + e.getMessage(), e);
-                    }
-                });
-            } catch (Exception e) {
-                call.reject("APK download failed: " + e.getMessage(), e);
-            }
-        });
+        try {
+            getContext().startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            call.resolve();
+        } catch (android.content.ActivityNotFoundException e) {
+            call.reject("No browser found. Download the update on another device from github.com/dhawan9898.");
+        }
     }
 
     /**

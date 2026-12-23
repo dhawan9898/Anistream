@@ -46,7 +46,31 @@ interface DockProps<T extends string> {
 export function Dock<T extends string>({ tabs: TABS, currentTab, hidden, hasOverlay, onSelect, bottom }: DockProps<T>) {
   const dockRef = useRef<HTMLElement | null>(null);
   const [pressIdx, setPressIdx] = useState<number | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
   const rail = useRail();
+
+  // Scrolling down makes the bar smaller and drops its labels; scrolling up, or changing screen,
+  // brings it back. Written straight to the element: a scroll must not re-render anything.
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    wrap.dataset.compact = 'false';
+    if (rail) return;
+    let target: EventTarget | null = null;
+    let last = 0;
+    const onScroll = (e: Event) => {
+      const el = e.target;
+      if (!(el instanceof HTMLElement) || !el.classList.contains('screen-scroll')) return;
+      const y = el.scrollTop;
+      if (el !== target) { target = el; last = y; return; }
+      if (y < 80) wrap.dataset.compact = 'false';
+      else if (Math.abs(y - last) < 12) return;
+      else wrap.dataset.compact = String(y > last);
+      last = y;
+    };
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    return () => document.removeEventListener('scroll', onScroll, { capture: true });
+  }, [rail, currentTab, hasOverlay]);
 
   // Which tab is under the finger: along the bar, or down the rail.
   const tabIndexAt = (clientX: number, clientY = 0) => {
@@ -62,12 +86,11 @@ export function Dock<T extends string>({ tabs: TABS, currentTab, hidden, hasOver
   const shouldSwitch = (tab: T) => tab !== currentTab || hasOverlay;
 
   return (
-    <div className={`dock-wrap${hidden ? ' hidden' : ''}${rail ? ' rail' : ''}`} style={bottom && !rail ? { bottom } : undefined} aria-hidden={hidden}>
+    <div ref={wrapRef} className={`dock-wrap${hidden ? ' hidden' : ''}${rail ? ' rail' : ''}`} style={bottom && !rail ? { bottom } : undefined} aria-hidden={hidden}>
       <nav
         ref={dockRef}
         className="glass-dock"
         aria-label="Main"
-        aria-orientation={rail ? 'vertical' : 'horizontal'}
         data-pressed={pressIdx !== null}
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId);

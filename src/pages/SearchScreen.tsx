@@ -1,7 +1,7 @@
 // SearchScreen.tsx - Apple-style Spotlight search with quick topic chips,
 // fluid squircle rows, and rapid live results.
 import React, { useState, useEffect, useRef } from 'react';
-import { Search as SearchIcon, X, Loader2, ArrowLeft, Play } from 'lucide-react';
+import { Search as SearchIcon, X, Loader2, ArrowLeft } from 'lucide-react';
 import { SearchChips } from 'streamkit/ui/SearchChips.tsx';
 import { addRecentSearch, clearRecentSearches, getRecentSearches } from 'streamkit/core/recentSearches.ts';
 import { getTrendingAnime, searchAnimeLive, type AnimeItem } from '../providers/aniCliCore';
@@ -119,52 +119,17 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   return (
     <div className="screen-scroll" style={{ paddingBottom: '108px', display: 'flex', flexDirection: 'column' }}>
       {/* Sticky Header with Search Bar */}
-      <div 
-        style={{
-          position: 'sticky',
-          top: 0,
-          zIndex: 30,
-          backgroundColor: 'var(--bg-main)',
-          padding: 'calc(var(--safe-top) + 12px) 20px 14px 20px',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '12px',
-          borderBottom: '1px solid var(--border-subtle)',
-          WebkitBackdropFilter: 'var(--glass-blur)',
-          backdropFilter: 'var(--glass-blur)'
-        }}
-      >
+      <div className="screen-bar">
         <button
           onClick={() => { hapticLight(); onBack(); }}
           aria-label="Back to Home"
-          className="interactive glass-pill-dark"
-          style={{
-            width: '40px',
-            height: '40px',
-            borderRadius: 'var(--radius-pill)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            border: 'none',
-            color: 'var(--text-primary)',
-            flexShrink: 0
-          }}
+          className="interactive btn-ghost round"
         >
           <ArrowLeft size={19} />
         </button>
 
         <div
-          className="glass-panel"
-          style={{
-            flex: 1,
-            display: 'flex',
-            alignItems: 'center',
-            gap: '10px',
-            padding: '10px 16px',
-            borderRadius: 'var(--radius-pill)',
-            border: '1.5px solid var(--border-subtle)',
-            boxShadow: 'inset 0 1px 2px rgba(0,0,0,0.18)'
-          }}
+          className="search-field"
         >
           <SearchIcon size={18} color="var(--text-muted)" />
           <input
@@ -176,14 +141,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
             enterKeyHint="search"
             onChange={(e) => handleSearch(e.target.value, false)}
             onKeyDown={(e) => { if (e.key === 'Enter') remember(query); }}
-            style={{
-              flex: 1,
-              backgroundColor: 'transparent',
-              border: 'none',
-              color: 'var(--text-primary)',
-              fontSize: '14px',
-              fontWeight: 500
-            }}
+            className="search-input"
           />
           {query && (
             <button
@@ -225,74 +183,18 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
         </div>
       ) : !query ? (
         <div style={{ padding: '16px 20px 0 20px' }}>
-          <h2 style={{ fontSize: '18px', fontWeight: 800, color: 'var(--text-primary)', marginBottom: '14px', letterSpacing: '-0.3px' }}>
-            Top Searches
-          </h2>
-          <div className="top-search-list">
-            {topSearches.length === 0 && topStatus === 'loading' && Array.from({ length: 6 }).map((_, i) => (
-              <div key={i} className="skeleton" style={{ height: '72px', borderRadius: 'var(--radius-md)' }} />
+          <h2 className="section-title">Top Searches</h2>
+          {topSearches.length === 0 && topStatus === 'failed' && (
+            <ErrorState compact message="Top searches couldn't load. Check your connection." onRetry={() => setTopAttempt(a => a + 1)} />
+          )}
+          <div className="art-grid">
+            {topSearches.length === 0 && topStatus === 'loading' && Array.from({ length: 7 }).map((_, i) => (
+              <div key={i} className="skeleton art-tile" />
             ))}
-            {topSearches.length === 0 && topStatus === 'failed' && (
-              <ErrorState compact message="Top searches couldn't load. Check your connection." onRetry={() => setTopAttempt(a => a + 1)} />
-            )}
             {topSearches.map(anime => (
-              <button
-                key={anime.id}
-                onClick={() => { remember(query); onSelectAnime(anime); }}
-                className="interactive card-bouncy glass-panel"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '14px',
-                  padding: '8px 10px',
-                  borderRadius: 'var(--radius-md)',
-                  textAlign: 'left',
-                  color: 'var(--text-primary)'
-                }}
-              >
-                <div style={{
-                  position: 'relative',
-                  width: '110px',
-                  height: '66px',
-                  borderRadius: 'var(--radius-sm)',
-                  overflow: 'hidden',
-                  flexShrink: 0,
-                  backgroundColor: 'rgba(127,127,127,0.15)'
-                }}>
-                  <FadeImage src={anime.banner || anime.poster} alt="" loading="lazy" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover' }} />
-                </div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <span style={{
-                    fontSize: '14px',
-                    fontWeight: 700,
-                    lineHeight: 1.35,
-                    display: '-webkit-box',
-                    WebkitLineClamp: 2,
-                    WebkitBoxOrient: 'vertical',
-                    overflow: 'hidden'
-                  }}>
-                    {anime.title}
-                  </span>
-                  {anime.type && (
-                    <span style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px', display: 'block' }}>
-                      {anime.type}
-                    </span>
-                  )}
-                </div>
-                <span style={{
-                  width: '36px',
-                  height: '36px',
-                  margin: '0 8px',
-                  borderRadius: '50%',
-                  backgroundColor: 'rgba(255,255,255,0.15)',
-                  border: '1.5px solid rgba(255,255,255,0.3)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  flexShrink: 0
-                }}>
-                  <Play size={14} fill="currentColor" color="currentColor" style={{ marginLeft: '2px' }} />
-                </span>
+              <button key={anime.id} onClick={() => { remember(query); onSelectAnime(anime); }} className="interactive art-tile">
+                <FadeImage src={anime.banner || anime.poster} alt="" loading="lazy" />
+                <span>{anime.title}</span>
               </button>
             ))}
           </div>
@@ -316,7 +218,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
         </div>
       ) : (
         <div style={{ padding: '16px 20px 0 20px' }}>
-          <h2 style={{ fontSize: '18px', fontWeight: 800, color: 'var(--text-primary)', marginBottom: '14px', letterSpacing: '-0.3px' }}>
+          <h2 className="section-title">
             Results ({results.length})
           </h2>
           <div className="grid-collection">

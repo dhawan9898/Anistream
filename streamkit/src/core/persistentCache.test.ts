@@ -93,3 +93,34 @@ test('methods work when detached from the cache object', () => {
   assert.equal(get('d'), 7);
   return getAsync('d').then(v => assert.equal(v, 7));
 });
+
+test('memory is bounded: the least recently used entry is dropped first', () => {
+  const { cache, storage } = make({ maxChars: 10_000_000 });
+  cache.set('keep', 'k', 1e9);
+  for (let i = 0; i < 249; i++) cache.set(`n${i}`, i, 1e9);
+  assert.equal(cache.get('keep'), 'k'); // used again, so no longer the oldest
+  cache.set('extra', 1, 1e9);
+  storage.m.clear(); // only memory can answer now
+  assert.equal(cache.get('keep'), 'k');
+  assert.equal(cache.get('n0'), null);
+  assert.equal(cache.get('n1'), 1);
+});
+
+test('the budget holds after rewrites and across a restart', () => {
+  const { cache, storage, advance } = make({ maxChars: 1200 });
+  for (let i = 0; i < 40; i++) { cache.set(`k${i % 7}`, 'x'.repeat(50 + (i * 37) % 250), 1e9); advance(1); }
+  const reborn = createPersistentCache({ prefix: 'c_v2_', maxChars: 1200, storage, now: () => 9_000 });
+  for (let i = 0; i < 10; i++) reborn.set(`r${i}`, 'y'.repeat(200), 1e9);
+  const total = [...storage.m.values()].reduce((s, v) => s + v.length, 0);
+  assert.ok(total <= 1200 && total > 600, `used ${total}`);
+});
+
+test('prune reads record times without being fooled by the data', () => {
+  const { cache, storage, advance } = make();
+  cache.set('tricky', { text: ',"savedAt":1,"ttlMs":1}' }, 1e9);
+  storage.m.set('c_v2_broken', '{"data":');
+  advance(100);
+  cache.prune();
+  assert.equal(storage.m.has('c_v2_tricky'), true);
+  assert.equal(storage.m.has('c_v2_broken'), false);
+});

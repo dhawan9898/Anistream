@@ -10,12 +10,6 @@ export interface DownloadChangedEvent {
   bytes: number;
 }
 
-export interface ApkUpdateProgressEvent {
-  bytes: number;
-  total: number;
-  percent: number;
-}
-
 export interface DownloadsPluginInterface {
   // Queues a download of the stream; resolves with the caption files saved
   // beside it (file:// URIs that work offline).
@@ -30,7 +24,8 @@ export interface DownloadsPluginInterface {
   remove(options: { id: string }): Promise<void>;
   list(): Promise<{ downloads: DownloadChangedEvent[] }>;
   setPaused(options: { paused: boolean }): Promise<void>;
-  downloadAndInstallApk(options: { url: string; expectedSize?: number }): Promise<void>;
+  /** Opens a release APK in the phone's browser. */
+  openUpdate(options: { url: string }): Promise<void>;
   /** Saves a text file where the user can find it (Downloads); resolves with where it went. */
   saveTextFile(options: { name: string; text: string; mimeType?: string }): Promise<{ location: string }>;
   getCrashReport(): Promise<{ report?: string | null }>;
@@ -38,10 +33,6 @@ export interface DownloadsPluginInterface {
   addListener(
     eventName: 'downloadChanged',
     listenerFunc: (event: DownloadChangedEvent) => void
-  ): Promise<PluginListenerHandle>;
-  addListener(
-    eventName: 'apkUpdateProgress',
-    listenerFunc: (event: ApkUpdateProgressEvent) => void
   ): Promise<PluginListenerHandle>;
 }
 

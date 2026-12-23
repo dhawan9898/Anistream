@@ -135,3 +135,45 @@ test('request: never more than six requests run at once', async () => {
   await Promise.all(Array.from({ length: 20 }, (_, i) => request(`https://x.test/slot/${i}`)));
   assert.ok(peak <= 6, `peak ${peak}`);
 });
+
+/** A response whose headers arrive but whose body never finishes (the connection dropped halfway). */
+const stalledBody = () => new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"half":')); } }));
+
+test('a body that never finishes times out and is retried', async () => {
+  globalThis.fetch = ((url: string) => {
+    calls.push(String(url));
+    return Promise.resolve(calls.length === 1 ? stalledBody() : new Response('{"v":1}'));
+  }) as typeof fetch;
+  assert.deepEqual(await getJson('https://x.test/stalled', undefined, { timeoutMs: 40, retries: 1 }), { v: 1 });
+  assert.equal(calls.length, 2);
+});
+
+test('stalled bodies give their slots back', async () => {
+  globalThis.fetch = (() => Promise.resolve(stalledBody())) as typeof fetch;
+  await Promise.allSettled(Array.from({ length: 6 }, (_, i) => request(`https://x.test/stall/${i}`, undefined, { timeoutMs: 30, retries: 0 })));
+  globalThis.fetch = (() => Promise.resolve(new Response('ok'))) as typeof fetch;
+  assert.equal(await (await request('https://x.test/after')).text(), 'ok');
+});
+
+test('a timed-out request is aborted even when the caller passed a signal', async () => {
+  let seen: AbortSignal | null | undefined;
+  globalThis.fetch = ((_: string, init?: RequestInit) => { seen = init?.signal; return new Promise(() => {}); }) as typeof fetch;
+  await assert.rejects(request('https://x.test/own-signal', { signal: new AbortController().signal }, { timeoutMs: 20, retries: 0 }), /timed out/);
+  assert.equal(seen?.aborted, true);
+});
+
+test('a request cancelled while waiting for a slot is never sent', async () => {
+  const release: (() => void)[] = [];
+  globalThis.fetch = ((url: string) => {
+    calls.push(String(url));
+    return new Promise<Response>(resolve => release.push(() => resolve(new Response('ok'))));
+  }) as typeof fetch;
+  const busy = Array.from({ length: 6 }, (_, i) => request(`https://x.test/busy/${i}`));
+  const controller = new AbortController();
+  const waiting = request('https://x.test/late', { signal: controller.signal });
+  controller.abort();
+  release.forEach(r => r());
+  await assert.rejects(waiting, (err: Error) => err.name === 'AbortError');
+  await Promise.all(busy);
+  assert.ok(!calls.includes('https://x.test/late'));
+});

@@ -9,7 +9,7 @@ import {
 import { getReduceMotion, setReduceMotion } from 'streamkit/core/motion.ts';
 import { clearDismissed, getDismissed } from 'streamkit/core/dismissed.ts';
 import { NOT_INTERESTED_KEY } from '../services/suggestionPrefs';
-import { checkForUpdate, installUpdate } from '../services/updateService';
+import { checkForUpdate, openUpdate } from '../services/updateService';
 import { SettingsSection, SettingsRow, ChoiceRow, Switch, RowValue, SettingsNote, UpdateRows } from 'streamkit/ui/Settings.tsx';
 import {
   getUserPreferences, saveUserPreferences, clearWatchHistory,
@@ -178,12 +178,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
 
   return (
     <div className="screen-scroll" style={{ paddingBottom: '108px' }}>
-      <div style={{
-        position: 'sticky', top: 0, zIndex: 30, backgroundColor: 'var(--bg-main)',
-        padding: 'calc(var(--safe-top) + 16px) 20px 14px 20px', borderBottom: '1px solid var(--border-subtle)',
-        display: 'flex', alignItems: 'center', justifyContent: 'space-between'
-      }}>
-        <h1 style={{ fontSize: '22px', fontWeight: 800, color: 'var(--text-primary)' }}>Settings</h1>
+      <div className="screen-bar" style={{ justifyContent: 'space-between' }}>
+        <h1 className="screen-title">Settings</h1>
         <AccountAvatarButton />
       </div>
 
@@ -400,7 +396,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
             icon={<RefreshCw size={18} />}
             installIcon={<DownloadCloud size={16} />}
             check={() => checkForUpdate('dhawan9898/Anistream')}
-            install={installUpdate}
+            download={openUpdate}
             onTap={hapticMedium}
           />
           <SettingsRow

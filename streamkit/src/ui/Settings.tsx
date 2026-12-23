@@ -1,11 +1,11 @@
 // Settings.tsx - The building blocks of the Settings screen, shared by AniStream and CineStream (and
 // copied in Compose by Mangapill's ui/components/Kit.kt), so all three screens look and read alike:
-// an upper-case section label, a rounded card, and rows of [icon] title / one-line hint [trailing].
+// a section label, a rounded card, and rows of [icon] title / one-line hint [trailing].
 import React from 'react';
 
 export const SettingsSection: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => (
   <section style={{ marginBottom: '26px' }}>
-    <h2 style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.7px', margin: '0 4px 10px' }}>
+    <h2 style={{ fontSize: '15px', fontWeight: 700, color: 'var(--text-secondary)', margin: '0 4px 10px' }}>
       {title}
     </h2>
     <div className="glass-panel" style={{ borderRadius: 'var(--radius-lg)', overflow: 'hidden' }}>
@@ -20,8 +20,8 @@ export const SettingsIcon: React.FC<{ danger?: boolean; children: React.ReactNod
   <div style={{
     width: '36px', height: '36px', borderRadius: 'var(--radius-sm)', flexShrink: 0,
     display: 'flex', alignItems: 'center', justifyContent: 'center',
-    background: danger ? 'var(--accent-danger-bg)' : 'var(--accent-soft, rgba(229, 9, 20, 0.14))',
-    color: danger ? 'var(--accent-danger)' : 'var(--accent-primary)'
+    background: danger ? 'var(--accent-danger-bg)' : 'var(--ghost)',
+    color: danger ? 'var(--accent-danger)' : 'var(--text-primary)'
   }}>
     {children}
   </div>
@@ -57,7 +57,7 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({ icon, title, hint, tra
     >
       <SettingsIcon danger={danger}>{icon}</SettingsIcon>
       <div style={{ flex: 1, minWidth: 0 }}>
-        <h4 style={{ fontSize: '15px', fontWeight: 700, color: danger ? 'var(--accent-danger)' : 'var(--text-primary)', letterSpacing: '-0.2px' }}>{title}</h4>
+        <h3 style={{ fontSize: '15px', fontWeight: 700, color: danger ? 'var(--accent-danger)' : 'var(--text-primary)', letterSpacing: '-0.2px' }}>{title}</h3>
         {hint != null && hint !== '' && (
           <p style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px', lineHeight: 1.35 }}>{hint}</p>
         )}
@@ -95,7 +95,7 @@ export interface ChoiceRowProps<T extends string> {
 export function ChoiceRow<T extends string>({ title, hint, options, value, onSelect, disabled, first }: ChoiceRowProps<T>) {
   return (
     <div style={{ ...(first ? {} : divider), padding: '14px 16px 16px', opacity: disabled ? 0.45 : 1 }}>
-      <h4 style={{ fontSize: '15px', fontWeight: 700, color: 'var(--text-primary)', letterSpacing: '-0.2px' }}>{title}</h4>
+      <h3 style={{ fontSize: '15px', fontWeight: 700, color: 'var(--text-primary)', letterSpacing: '-0.2px' }}>{title}</h3>
       {hint && <p style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px', lineHeight: 1.35 }}>{hint}</p>}
       <div className="seg-track" style={{ marginTop: '12px' }}>
         {options.map(o => (
@@ -139,20 +139,19 @@ export interface UpdateRowsProps {
   icon: React.ReactNode;
   installIcon: React.ReactNode;
   check: () => Promise<AvailableUpdate | null>;
-  install: (apkUrl: string, onProgress: (pct: number) => void, size?: number) => Promise<void>;
+  /** Hands the APK to the phone's browser. */
+  download: (apkUrl: string) => Promise<void>;
   onTap?: () => void;
 }
 
 /** "Check for updates" as a row of the About card; a found update opens below it. */
-export const UpdateRows: React.FC<UpdateRowsProps> = ({ appName, version, icon, installIcon, check, install, onTap }) => {
+export const UpdateRows: React.FC<UpdateRowsProps> = ({ appName, version, icon, installIcon, check, download, onTap }) => {
   const [info, setInfo] = React.useState<AvailableUpdate | null>(null);
   const [checking, setChecking] = React.useState(false);
-  const [installing, setInstalling] = React.useState(false);
-  const [progress, setProgress] = React.useState<number | null>(null);
   const [status, setStatus] = React.useState<{ text: string; tone: 'accent' | 'danger' | 'plain' } | null>(null);
 
   const runCheck = async () => {
-    if (checking || installing) return;
+    if (checking) return;
     onTap?.();
     setChecking(true);
     setStatus(null);
@@ -167,19 +166,14 @@ export const UpdateRows: React.FC<UpdateRowsProps> = ({ appName, version, icon, 
     }
   };
 
-  const runInstall = async () => {
-    if (!info || installing) return;
+  const runDownload = async () => {
+    if (!info) return;
     onTap?.();
-    setInstalling(true);
-    setProgress(0);
     try {
-      await install(info.apkUrl, pct => setProgress(pct), info.size);
-      setStatus({ text: 'Update downloaded. Opening the installer…', tone: 'accent' });
+      await download(info.apkUrl);
+      setStatus({ text: 'Downloading in your browser. Open the file when it finishes to update.', tone: 'accent' });
     } catch (err) {
-      setStatus({ text: `Update failed: ${err instanceof Error ? err.message : 'unknown error'}`, tone: 'danger' });
-    } finally {
-      setInstalling(false);
-      setProgress(null);
+      setStatus({ text: `Could not open the download: ${err instanceof Error ? err.message : 'unknown error'}`, tone: 'danger' });
     }
   };
 
@@ -190,7 +184,6 @@ export const UpdateRows: React.FC<UpdateRowsProps> = ({ appName, version, icon, 
         title="Check for updates"
         hint={checking ? 'Checking…' : `Installed: v${version}`}
         onClick={runCheck}
-        disabled={installing}
         trailing={info ? <RowValue accent>v{info.version} available</RowValue> : undefined}
       />
       {info && (
@@ -206,22 +199,13 @@ export const UpdateRows: React.FC<UpdateRowsProps> = ({ appName, version, icon, 
               {info.releaseNotes}
             </p>
           )}
-          {progress !== null && (
-            <div>
-              <div style={{ height: '4px', background: 'var(--border-subtle)', borderRadius: '2px', overflow: 'hidden' }}>
-                <div style={{ height: '100%', width: `${progress}%`, background: 'var(--accent-primary)', transition: 'width 0.2s' }} />
-              </div>
-              <span style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px', display: 'block' }}>Downloading: {progress.toFixed(0)}%</span>
-            </div>
-          )}
           <button
             className="interactive btn-primary"
-            disabled={installing}
-            onClick={runInstall}
+            onClick={runDownload}
             style={{ width: '100%', padding: '11px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
           >
             {installIcon}
-            {installing ? 'Downloading…' : 'Download & install'}
+            Download in browser
           </button>
         </div>
       )}

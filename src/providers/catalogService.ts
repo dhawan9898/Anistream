@@ -22,7 +22,8 @@ import {
 } from './aniCliCore';
 import { request } from 'streamkit/core/http.ts';
 import { seasonLabels, walkSeasons, type SeasonMedia } from './seasonService.ts';
-import { readPersistedJson, writePersistedJson } from '../services/persistentCache.ts';
+import { freshUnlessSlow } from '../services/freshUnlessSlow.ts';
+import { isOffline, readPersistedJson, writePersistedJson } from '../services/persistentCache.ts';
 import { trimOldest } from './boundedCache.ts';
 
 export interface Genre {
@@ -342,20 +343,28 @@ async function loadGenrePage(genre: Genre, page: number, nextPath?: string): Pro
 
 // --------------------------------------------------------- title matching
 
+// Saved matches and title details younger than this are used as they are. New episodes do not wait
+// for it: episode lists have their own, much shorter, cache.
+const SAVED_FRESH_MS = 6 * 60 * 60 * 1000;
+// Older details stand in when loading new ones takes longer than this.
+const SLOW_DETAILS_MS = 2500;
+
 // AniList-backed entries ("al-" ids) have no streaming-site id yet - search
 // the site under each of the entry's known titles and adopt a result whose
 // title actually matches. Never falls back to an unrelated first result:
 // throws if nothing matches. Site entries are returned as-is.
 export async function resolveAnime(anime: AnimeItem): Promise<AnimeItem> {
   if (!anime.id.startsWith('al-') && !anime.id.startsWith('mal-')) return anime;
+  // Matched a short while ago: the same answer, without searching the site title by title again.
+  const known = await readPersistedJson<AnimeItem>(`resolved:${anime.id}`);
+  if (known && Date.now() - known.savedAt < SAVED_FRESH_MS) return known.value;
   try {
     const resolved = await resolveFromSite(anime);
     writePersistedJson(`resolved:${anime.id}`, resolved);
     return resolved;
   } catch (err) {
     // Offline (or the site is down): the match found on an earlier visit.
-    const saved = await readPersistedJson<AnimeItem>(`resolved:${anime.id}`);
-    if (saved) return saved.value;
+    if (known) return known.value;
     throw err;
   }
 }
@@ -413,6 +422,7 @@ export async function hasDub(anime: AnimeItem): Promise<boolean | undefined> {
     const match = results.find(r => r.id === anime.id) || results.find(r => titlesMatch(r.title, anime.title));
     const known = match && match.dubCount !== undefined ? match.dubCount > 0 : undefined;
     dubCache.set(anime.id, known);
+    trimOldest(dubCache, 400);
     return known;
   } catch {
     return undefined;
@@ -452,6 +462,8 @@ interface ParsedDetailPage {
   subCount?: number;
   dubCount?: number;
   episodesCount?: number;
+  /** The page could not be loaded, so nothing here says anything about the title. */
+  failed?: boolean;
 }
 
 export function parseDetailPage(html: string): ParsedDetailPage {
@@ -556,7 +568,8 @@ function goodRecommendations(media: AniListMedia | null | undefined): AnimeItem[
 // this many, the franchise's root entry's recommendations are added.
 const MIN_OWN_RECOMMENDATIONS = 8;
 
-async function loadAniListInfo(anime: AnimeItem): Promise<AniListInfo | null> {
+// null: AniList has no such title. undefined: it could not be asked (offline, rate limited).
+async function loadAniListInfo(anime: AnimeItem): Promise<AniListInfo | null | undefined> {
   try {
     // 1. Find the entry: AniList's search is fuzzy, so look at the top few
     //    results and take the best title match - never an unrelated one.
@@ -627,7 +640,7 @@ async function loadAniListInfo(anime: AnimeItem): Promise<AniListInfo | null> {
     };
   } catch (err) {
     console.warn('[catalogService] AniList lookup failed:', err);
-    return null;
+    return undefined;
   }
 }
 
@@ -673,26 +686,61 @@ export function getAnimeDetails(anime: AnimeItem): Promise<AnimeDetails> {
   return pending;
 }
 
-// Title details are kept on disk after every successful load; when nothing
-// useful can be loaded (offline), the copy from the last visit is shown.
+/** Title details as loaded and as kept on disk. */
+export interface LoadedDetails extends AnimeDetails {
+  /** False when a source could not be reached, so an empty rail may only mean "not known". */
+  complete?: boolean;
+  subCount?: number;
+  dubCount?: number;
+}
+
+const hasContent = (d: AnimeDetails) => !!d.description || d.collection.length > 0 || d.suggestions.length > 0 || d.genres.length > 0;
+
+/** Fills what an incomplete load is missing from the copy of an earlier visit. */
+export function fillFromSaved(fresh: LoadedDetails, saved: LoadedDetails | null | undefined): LoadedDetails {
+  if (!saved || fresh.complete) return fresh;
+  const pick = <T,>(a: T[], b: T[] | undefined): T[] => (a.length ? a : b ?? []);
+  return {
+    ...fresh,
+    description: fresh.description || saved.description,
+    genres: pick(fresh.genres, saved.genres),
+    collection: pick(fresh.collection, saved.collection),
+    seasons: pick(fresh.seasons, saved.seasons),
+    suggestions: pick(fresh.suggestions, saved.suggestions)
+  };
+}
+
+// Title details are kept on disk. A recent complete copy is used as it is; an older one is shown when
+// the network is slow or gone, and fills the gaps when only part of the details could be loaded
+// (AniList rate-limits often: that used to replace good saved rails with empty ones).
 async function loadDetailsOrSaved(anime: AnimeItem): Promise<AnimeDetails> {
   // v3: seasons from AniList only, and kept out of the collection; older copies differ.
   const key = `details3:${anime.id}`;
-  let fresh: AnimeDetails;
+  const row = await readPersistedJson<LoadedDetails>(key);
+  const saved = row?.value;
+  const withCounts = (d: LoadedDetails): AnimeDetails => {
+    anime.subCount ??= d.subCount;
+    anime.dubCount ??= d.dubCount;
+    return d;
+  };
+  if (row && saved && (isOffline() || (saved.complete && Date.now() - row.savedAt < SAVED_FRESH_MS))) return withCounts(saved);
+
+  const load = loadAnimeDetails(anime).then(fresh => {
+    const details = fillFromSaved(fresh, saved);
+    // An incomplete load never replaces a saved copy.
+    if (hasContent(details) && (fresh.complete || !saved)) writePersistedJson(key, details);
+    return hasContent(details) || !saved ? details : saved;
+  });
   try {
-    fresh = await loadAnimeDetails(anime);
+    const { value, standIn } = await freshUnlessSlow(load, saved, SLOW_DETAILS_MS);
+    if (!standIn) return value;
+    // The next visit in this session gets the new details.
+    load.then(() => detailsCache.set(anime.id, load), () => undefined);
+    return withCounts(value);
   } catch (err) {
-    const saved = await readPersistedJson<AnimeDetails>(key);
-    if (saved) return saved.value;
+    if (saved) return withCounts(saved);
     throw err;
   }
-  const hasContent = !!fresh.description || fresh.collection.length > 0 || fresh.suggestions.length > 0 || fresh.genres.length > 0;
-  if (hasContent) {
-    writePersistedJson(key, fresh);
-    return fresh;
-  }
-  const saved = await readPersistedJson<AnimeDetails>(key);
-  return saved ? saved.value : fresh;
 }
 
 async function loadSiteDetailPage(anime: AnimeItem): Promise<ParsedDetailPage> {
@@ -704,7 +752,7 @@ async function loadSiteDetailPage(anime: AnimeItem): Promise<ParsedDetailPage> {
       console.warn(`[catalogService] Detail page ${path} failed:`, err);
     }
   }
-  return { genres: [], seasons: [], related: [], recommended: [] };
+  return { genres: [], seasons: [], related: [], recommended: [], failed: true };
 }
 
 // One AniList entry with its relations, for the season walk (memory-cached per session). Each
@@ -781,8 +829,9 @@ async function loadSeasons(
   return { seasons: dedupe(seasons), names };
 }
 
-async function loadAnimeDetails(anime: AnimeItem): Promise<AnimeDetails> {
+async function loadAnimeDetails(anime: AnimeItem): Promise<LoadedDetails> {
   const [parsed, aniList] = await Promise.all([loadSiteDetailPage(anime), loadAniListInfo(anime)]);
+  let complete = !parsed.failed && aniList !== undefined;
 
   const description = parsed.description || aniList?.description;
   const genres = parsed.genres.length ? parsed.genres : (aniList?.genres.length ? aniList.genres : (anime.genres || []));
@@ -815,6 +864,7 @@ async function loadAnimeDetails(anime: AnimeItem): Promise<AnimeDetails> {
       family = results.filter(r => franchiseKey(r.title) === key || normalizeTitle(r.title).startsWith(key));
     } catch (err) {
       console.warn('[catalogService] Collection search failed:', err);
+      complete = false;
     }
   }
   if (collection.length <= 1 && family.some(r => r.id !== anime.id)) collection = dedupe([anime, ...family]);
@@ -829,6 +879,7 @@ async function loadAnimeDetails(anime: AnimeItem): Promise<AnimeDetails> {
         anime, aniList.self, dedupe([...parsed.seasons, ...parsed.related, ...family, ...collection])));
     } catch (err) {
       console.warn('[catalogService] Seasons unavailable:', err);
+      complete = false;
     }
   }
   if (seasons.length > 0) {
@@ -854,5 +905,5 @@ async function loadAnimeDetails(anime: AnimeItem): Promise<AnimeDetails> {
   // Never the title itself (Netflix doesn't list what you are looking at).
   const selfName = normalizeTitle(anime.title);
   collection = collection.filter(c => c.id !== anime.id && normalizeTitle(c.title) !== selfName);
-  return { description, genres, collection, seasons, suggestions };
+  return { description, genres, collection, seasons, suggestions, complete, subCount: anime.subCount, dubCount: anime.dubCount };
 }

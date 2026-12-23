@@ -13,6 +13,11 @@
 
 export const DEFAULT_TTL_MS = 60 * 60 * 1000;
 
+/** Entries kept in memory; the least recently used go first (the other tiers still have them). */
+const MEMORY_MAX_ENTRIES = 250;
+/** The IndexedDB clean-up waits for the app to have started. */
+const IDB_PRUNE_DELAY_MS = 20_000;
+
 interface CacheRecord<T> {
   data: T;
   savedAt: number;
@@ -40,6 +45,17 @@ export interface PersistentCacheOptions {
   now?: () => number;
 }
 
+/**
+ * When a stored record was saved and for how long, read from the end of its JSON. Records are written
+ * as {data, savedAt, ttlMs}, so the data (most of the text) need not be parsed to budget or prune.
+ */
+function recordTimes(raw: string): { savedAt: number; ttlMs: number } {
+  const tail = raw.slice(-80).match(/,"savedAt":(\d+),"ttlMs":(\d+)\}$/);
+  if (tail) return { savedAt: Number(tail[1]), ttlMs: Number(tail[2]) };
+  const r = JSON.parse(raw) as Partial<CacheRecord<unknown>>;
+  return { savedAt: Number(r.savedAt) || 0, ttlMs: Number(r.ttlMs) || 0 };
+}
+
 export interface PersistentCache {
   /** Fresh entry or null (expired entries are dropped). L1 then L2. */
   get<T>(key: string): T | null;
@@ -58,6 +74,11 @@ export function createPersistentCache(opts: PersistentCacheOptions): PersistentC
   const now = opts.now ?? Date.now;
   const defaultTtl = opts.defaultTtlMs ?? DEFAULT_TTL_MS;
   const memory = new Map<string, CacheRecord<unknown>>();
+  const remember = (key: string, record: CacheRecord<unknown>) => {
+    memory.delete(key);
+    memory.set(key, record);
+    while (memory.size > MEMORY_MAX_ENTRIES) memory.delete(memory.keys().next().value as string);
+  };
   const maxEntryChars = Math.floor(opts.maxChars / 3);
 
   const ls = (): NonNullable<PersistentCacheOptions['storage']> | undefined => {
@@ -68,6 +89,12 @@ export function createPersistentCache(opts: PersistentCacheOptions): PersistentC
   // Lazily built view of what this cache holds in localStorage, kept in step
   // with writes so the budget check never rescans storage.
   let index: Map<string, { savedAt: number; size: number }> | null = null;
+  let storedChars = 0;
+  const track = (storageKey: string, entry: { savedAt: number; size: number } | null) => {
+    if (!index) return;
+    storedChars -= index.get(storageKey)?.size ?? 0;
+    if (entry) { index.set(storageKey, entry); storedChars += entry.size; } else index.delete(storageKey);
+  };
   const keys = (): string[] => {
     const s = ls();
     if (!s) return [];
@@ -81,11 +108,12 @@ export function createPersistentCache(opts: PersistentCacheOptions): PersistentC
   const getIndex = () => {
     if (index) return index;
     index = new Map();
+    storedChars = 0;
     const s = ls();
     for (const k of keys()) {
       try {
         const raw = s?.getItem(k);
-        if (raw) index.set(k, { savedAt: (JSON.parse(raw) as CacheRecord<unknown>).savedAt ?? 0, size: raw.length });
+        if (raw) track(k, { savedAt: recordTimes(raw).savedAt, size: raw.length });
       } catch { s?.removeItem(k); }
     }
     return index;
@@ -93,18 +121,18 @@ export function createPersistentCache(opts: PersistentCacheOptions): PersistentC
 
   const removeStored = (storageKey: string) => {
     try { ls()?.removeItem(storageKey); } catch { /* ignore */ }
-    index?.delete(storageKey);
+    track(storageKey, null);
   };
 
   const readRecord = <T,>(key: string): CacheRecord<T> | null => {
     const m = memory.get(key) as CacheRecord<T> | undefined;
-    if (m) return m;
+    if (m) { remember(key, m); return m; }
     try {
       const raw = ls()?.getItem(opts.prefix + key);
       if (!raw) return null;
       const record = JSON.parse(raw) as CacheRecord<T>;
       if (typeof record.savedAt !== 'number') return null;
-      memory.set(key, record);
+      remember(key, record);
       return record;
     } catch {
       return null;
@@ -118,12 +146,19 @@ export function createPersistentCache(opts: PersistentCacheOptions): PersistentC
     if (!cfg || typeof indexedDB === 'undefined') return Promise.resolve(null);
     if (dbPromise) return dbPromise;
     dbPromise = new Promise(resolve => {
+      // A failed or closed connection is not remembered: the next call opens it again.
+      const forget = () => { dbPromise = null; };
       const req = indexedDB.open(cfg.dbName, 1);
       req.onupgradeneeded = () => {
         if (!req.result.objectStoreNames.contains(cfg.storeName)) req.result.createObjectStore(cfg.storeName);
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onclose = forget;
+        db.onversionchange = () => { db.close(); forget(); };
+        resolve(db);
+      };
+      req.onerror = () => { forget(); resolve(null); };
     });
     return dbPromise;
   };
@@ -134,19 +169,17 @@ export function createPersistentCache(opts: PersistentCacheOptions): PersistentC
     const raw = JSON.stringify(record);
     if (raw.length > maxEntryChars) return false; // one huge entry isn't worth the budget
     const idx = getIndex();
-    const prior = idx.get(storageKey);
-    let total = Array.from(idx.values()).reduce((sum, e) => sum + e.size, 0) - (prior?.size ?? 0) + raw.length;
-    if (total > opts.maxChars) {
+    const needed = raw.length - (idx.get(storageKey)?.size ?? 0);
+    if (storedChars + needed > opts.maxChars) {
       const oldestFirst = Array.from(idx.entries())
         .filter(([k]) => k !== storageKey)
         .sort((a, b) => a[1].savedAt - b[1].savedAt);
-      for (const [k, e] of oldestFirst) {
-        if (total <= opts.maxChars) break;
+      for (const [k] of oldestFirst) {
+        if (storedChars + needed <= opts.maxChars) break;
         removeStored(k);
-        total -= e.size;
       }
     }
-    const tryWrite = () => { s.setItem(storageKey, raw); idx.set(storageKey, { savedAt: record.savedAt, size: raw.length }); };
+    const tryWrite = () => { s.setItem(storageKey, raw); track(storageKey, { savedAt: record.savedAt, size: raw.length }); };
     try {
       tryWrite();
       return true;
@@ -159,7 +192,30 @@ export function createPersistentCache(opts: PersistentCacheOptions): PersistentC
     }
   }
 
+  // Expired rows used to stay in IndexedDB until the same key was asked for again, so titles opened
+  // once were kept forever.
+  let idbPruneScheduled = false;
+  function pruneIDB(): void {
+    const cfg = opts.idb;
+    if (!cfg || typeof indexedDB === 'undefined' || idbPruneScheduled) return;
+    idbPruneScheduled = true;
+    setTimeout(() => {
+      void getIDB().then(db => {
+        if (!db) return;
+        const cursor = db.transaction(cfg.storeName, 'readwrite').objectStore(cfg.storeName).openCursor();
+        cursor.onsuccess = () => {
+          const c = cursor.result;
+          if (!c) return;
+          const r = c.value as Partial<CacheRecord<unknown>> | null;
+          if (!r || typeof r.savedAt !== 'number' || typeof r.ttlMs !== 'number' || now() - r.savedAt > r.ttlMs) c.delete();
+          c.continue();
+        };
+      }).catch(() => undefined);
+    }, IDB_PRUNE_DELAY_MS);
+  }
+
   function prune(): void {
+    pruneIDB();
     const s = ls();
     if (!s) return;
     const t = now();
@@ -174,7 +230,7 @@ export function createPersistentCache(opts: PersistentCacheOptions): PersistentC
       try {
         const raw = s.getItem(k);
         if (!raw) continue;
-        const r = JSON.parse(raw) as CacheRecord<unknown>;
+        const r = recordTimes(raw);
         if (t - r.savedAt > r.ttlMs) removeStored(k);
       } catch { removeStored(k); }
     }
@@ -213,7 +269,7 @@ export function createPersistentCache(opts: PersistentCacheOptions): PersistentC
               try { db.transaction(cfg.storeName, 'readwrite').objectStore(cfg.storeName).delete(key); } catch { /* ignore */ }
               return resolve(null);
             }
-            memory.set(key, record);
+            remember(key, record);
             persistToLocalStorage(opts.prefix + key, record);
             resolve(record.data);
           };
@@ -225,7 +281,7 @@ export function createPersistentCache(opts: PersistentCacheOptions): PersistentC
 
     set<T>(key: string, data: T, ttlMs: number = defaultTtl): void {
       const record: CacheRecord<T> = { data, savedAt: now(), ttlMs };
-      memory.set(key, record);
+      remember(key, record);
       persistToLocalStorage(opts.prefix + key, record);
       const cfg = opts.idb;
       if (cfg) {
