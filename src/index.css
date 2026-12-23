@@ -663,3 +663,6 @@ p { text-wrap: pretty; }
 .row-more[aria-expanded="true"] svg { transform: rotate(180deg); }
 .episode-row .media-row-thumb { transition: transform 0.15s ease-out; }
 .episode-row:active:not(:has(button:active)) .media-row-thumb { transform: scale(0.97); }
+
+/* Sub or dub, on the title page. */
+.detail-screen .seg-track.audio-switch { max-width: 220px; margin: 10px 0 4px; }
