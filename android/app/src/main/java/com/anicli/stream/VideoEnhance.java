@@ -319,6 +319,15 @@ public final class VideoEnhance {
         if (hasShow(title)) prefs(c).edit().putLong(showKey(title, "subOffset"), ms).apply();
     }
 
+    /** The playback speed picked for this show, for its next episodes too. */
+    public static float getSpeed(Context c, String title) {
+        return hasShow(title) ? prefs(c).getFloat(showKey(title, "speed"), 1f) : 1f;
+    }
+
+    public static void setSpeed(Context c, String title, float speed) {
+        if (hasShow(title)) prefs(c).edit().putFloat(showKey(title, "speed"), speed).apply();
+    }
+
     public static boolean getStats(Context c) { return prefs(c).getBoolean(KEY_STATS, false); }
     public static void setStats(Context c, boolean on) { prefs(c).edit().putBoolean(KEY_STATS, on).apply(); }
 

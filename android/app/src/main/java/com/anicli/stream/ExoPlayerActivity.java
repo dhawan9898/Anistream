@@ -395,7 +395,7 @@ public class ExoPlayerActivity extends PlayerScreen {
         final String title = animeTitle;
         final String id = episodeIdFor(number);
         releasePlayer();
-        errorOverlay.setVisibility(View.GONE);
+        hideProblem();
         showLoadingState();
         lastKnownPositionMs = resumeAt;
         pendingResumeMs = resumeAt;
@@ -416,22 +416,26 @@ public class ExoPlayerActivity extends PlayerScreen {
     }
 
     @Override
-    java.util.List<MenuRow> audioChoices(Runnable close) {
-        java.util.List<MenuRow> audioRows = new java.util.ArrayList<>();
+    java.util.List<OptionSheet.Row> audioChoices() {
+        java.util.List<OptionSheet.Row> audioRows = new java.util.ArrayList<>();
         boolean isSub = "sub".equals(currentMode);
-        // Switching audio re-resolves the stream in JS and closes the player.
-        audioRows.add(new MenuRow("Japanese [Original]", isSub, () -> {
+        audioRows.add(OptionSheet.Row.choice("Japanese", isSub, () -> {
             if (isSub) return;
-            close.run();
             requestModeSwitch();
-        }));
+        }).detail("Original"));
         if (hasDub || !isSub) {
-            audioRows.add(new MenuRow("English (Dub)", !isSub, () -> {
+            audioRows.add(OptionSheet.Row.choice("English", !isSub, () -> {
                 if (!isSub) return;
-                close.run();
                 requestModeSwitch();
-            }));
+            }).detail("Dub"));
         }
         return audioRows;
+    }
+
+    // AniStream picks the server itself: a fresh lookup asks them all again.
+    @Override
+    void tryAnotherServer() {
+        reloadAttemptedKey = null;
+        if (!findAnotherStream(this::showPlaybackError)) showPlaybackError();
     }
 }

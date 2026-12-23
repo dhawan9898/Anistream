@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The shared native player (PlayerScreen). Its fonts are Outfit and Unbounded, both under the SIL
+     Open Font License (assets/fonts/LICENSE-*.txt). -->
+<resources>
+    <!-- Distance to the screen's edges; larger on TVs, which can cut the edges off. -->
+    <dimen name="player_edge">20dp</dimen>
+    <dimen name="player_edge_vertical">8dp</dimen>
+    <dimen name="player_sheet_width">400dp</dimen>
+
+    <style name="PlayerIconButton">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:padding">12dp</item>
+        <item name="android:background">@drawable/player_button</item>
+        <item name="android:tint">@color/player_ink</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+    </style>
+
+    <!-- One of the labelled buttons under the seek bar. -->
+    <style name="PlayerAction">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:minWidth">48dp</item>
+        <item name="android:layout_marginEnd">4dp</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingEnd">14dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:background">@drawable/player_button</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+        <item name="android:drawablePadding">8dp</item>
+        <item name="android:drawableTint">@color/player_ink</item>
+        <item name="android:singleLine">true</item>
+        <item name="android:textColor">@color/player_ink</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:fontFamily">@font/outfit_semibold</item>
+    </style>
+
+    <!-- Skip Intro, Watch Credits and the buttons of a message. -->
+    <style name="PlayerPill">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:paddingStart">22dp</item>
+        <item name="android:paddingEnd">22dp</item>
+        <item name="android:background">@drawable/player_glass_button</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+        <item name="android:singleLine">true</item>
+        <item name="android:textColor">@color/player_ink</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:fontFamily">@font/outfit_semibold</item>
+    </style>
+
+    <style name="PlayerSheetMotion">
+        <item name="android:windowEnterAnimation">@anim/player_sheet_in</item>
+        <item name="android:windowExitAnimation">@anim/player_sheet_out</item>
+    </style>
+</resources>

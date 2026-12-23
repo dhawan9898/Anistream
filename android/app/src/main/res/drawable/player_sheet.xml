@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A panel at the right edge: dark glass that fades into the picture, which stays in view. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <gradient android:angle="0" android:startColor="#00000000" android:centerColor="#F00B0B0D" android:centerX="0.22" android:endColor="#FA0B0B0D" />
+</shape>

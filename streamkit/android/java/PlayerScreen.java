@@ -1,11 +1,7 @@
 package __APP_PACKAGE__;
 
-import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
-import android.graphics.Color;
-import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Bundle;
@@ -14,11 +10,9 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.GestureDetector;
-import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
-import android.view.Window;
 import android.view.WindowManager;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -143,18 +137,15 @@ public abstract class PlayerScreen extends AppCompatActivity {
     ExoPlayer player;
 
     View controlsRoot;
-    View scrimTop;
-    View scrimBottom;
     ImageView btnPlayPause;
     ImageView btnBack;
     View btnRewind;
     View btnForward;
-    View btnSpeed;
-    TextView textSpeedLabel;
+    TextView btnSpeed;
     View btnLock;
-    View btnEpisodes;
-    View btnAudioSubs;
-    View btnNextEp;
+    TextView btnEpisodes;
+    TextView btnAudioSubs;
+    TextView btnNextEp;
     TextView btnSkipIntro;
     TextView btnSkipOutro;
     TextView btnWatchCredits;
@@ -182,10 +173,24 @@ public abstract class PlayerScreen extends AppCompatActivity {
     ThumbnailSprites sprites;
     // True while the current stream is a download: read it from the offline store.
     boolean offlinePlayback = false;
-    TextView btnPip;
-    TextView btnAspectRatio;
+    View btnPip;
+    View btnAspectRatio;
+    TextView btnMore;
+    TextView btnSleep;
+    TextView btnOtherWay;
+    View centerControls;
+    View bottomBar;
+    LinearLayout actionRow;
+    View brightnessControl;
+    View volumeControl;
+    View loadingLayer;
+    ImageView loadingArt;
+    TextView loadingTitle;
+
+    final PlayerRemote remote = new PlayerRemote(this);
+    final SleepTimer sleepTimer = new SleepTimer();
+    PlayerMenus menus;
     TextView btnQuality;
-    TextView btnEnhance;
     final VideoEnhance.Live enhanceLive = new VideoEnhance.Live();
     boolean enhanceEffectsOn = false;     // some effect is attached to the current player
     boolean enhanceAmbientOn = false;     // the fill shader owns the aspect-ratio handling
@@ -195,10 +200,8 @@ public abstract class PlayerScreen extends AppCompatActivity {
     PlaybackTuner enhanceTuner;
     PlaybackTuner.StatsBadge enhanceStats;
     boolean longPressSpeed = false;
-    int enhanceTab = 0;
-    final Runnable hideGestureRunnable = this::hideGestureIndicatorNow;
-    int aspectRatioMode = 0; // 0 = Fit, 1 = Crop, 2 = Fill
-    static final String[] ASPECT_RATIO_LABELS = new String[]{"Fit", "Crop", "Fill"};
+    int aspectRatioMode = 0; // 0 = Fit, 1 = Zoom, 2 = Stretch
+    static final String[] ASPECT_RATIO_LABELS = new String[]{"Fit", "Zoom", "Stretch"};
     static final int[] ASPECT_RATIO_MODES = new int[]{
             AspectRatioFrameLayout.RESIZE_MODE_FIT,
             AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
@@ -257,7 +260,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
         if (unlockContainer != null) unlockContainer.setVisibility(View.GONE);
     };
 
-    LinearLayout errorOverlay;
+    View errorOverlay;
     TextView textErrorMessage;
     TextView btnRetry;
     String pendingVideoUrl;
@@ -281,7 +284,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
     static final long SWAP_SETTLE_MS = 700;
     long swappedAt = -SWAP_SETTLE_MS;
     final Runnable lateSpinner = () -> {
-        if (player != null && player.getPlaybackState() == Player.STATE_BUFFERING) bufferingSpinner.setVisibility(View.VISIBLE);
+        if (player != null && player.getPlaybackState() == Player.STATE_BUFFERING) showSpinner(true);
     };
 
     /** Whether the stream on screen is good enough to keep playing while another one opens. */
@@ -517,6 +520,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
         @Override
         public void run() {
             updateProgress();
+            tickSleepTimer();
             handler.postDelayed(this, 500);
         }
     };
@@ -584,11 +588,11 @@ public abstract class PlayerScreen extends AppCompatActivity {
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
 
         bindViews();
-        styleGlassChrome();
         readInitialBrightness();
         setupGestures();
         setupControlListeners();
         setupLevelSliders();
+        menus = new PlayerMenus(this, this::onPanelClosed);
 
         currentActivity = new java.lang.ref.WeakReference<>(this);
 
@@ -600,6 +604,8 @@ public abstract class PlayerScreen extends AppCompatActivity {
             public void handleOnBackPressed() {
                 if (screenLocked) {
                     flashUnlockButton();
+                } else if (remote.inUse() && controlsVisible() && player != null && player.isPlaying() && !showsProblem()) {
+                    setControlsVisible(false); // as on any TV: first the controls, then the player
                 } else {
                     finish();
                 }
@@ -683,15 +689,21 @@ public abstract class PlayerScreen extends AppCompatActivity {
             String shape = intent.getStringExtra("aspectRatio");
             aspectRatioMode = "crop".equals(shape) ? 1 : "fill".equals(shape) ? 2 : 0;
             applyAspectMode(false);
-            if (btnAspectRatio != null) btnAspectRatio.setText(ASPECT_RATIO_LABELS[aspectRatioMode]);
         }
 
         textTitle.setText(animeTitle != null ? animeTitle : appName());
+        loadingTitle.setText(textTitle.getText());
+        showArt(intent.getStringExtra("art"));
+        if (!java.util.Objects.equals(speedTitle, animeTitle)) {
+            speedTitle = animeTitle;
+            setPlaybackSpeed(VideoEnhance.getSpeed(this, animeTitle));
+        }
         applyEpisodeLabel(isFallback ? " · DEMO - SOURCE UNAVAILABLE" : "");
 
         if (episodesJson != null) parseEpisodes(episodesJson);
         btnEpisodes.setVisibility(episodeOptions.size() > 1 ? View.VISIBLE : View.GONE);
         btnNextEp.setVisibility(nextEpisodeNumber() != null ? View.VISIBLE : View.GONE);
+        fitActions();
 
         if (videoUrl == null || videoUrl.isEmpty()) {
             showLoadingState();
@@ -703,7 +715,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
         awaitingStream = false;
 
         // Fresh episode: reset everything that belonged to the previous one.
-        errorOverlay.setVisibility(View.GONE);
+        hideProblem();
         nextEpisodeTriggered = false;
         postPlayDismissed = false;
         introAutoSkipped = false;
@@ -755,6 +767,105 @@ public abstract class PlayerScreen extends AppCompatActivity {
         openStream(videoUrl, referer, subtitlesJson, Math.max(0L, startPositionMs));
     }
 
+    String speedTitle;
+
+    // ---- Before the picture is there --------------------------------------------------------------
+
+    private String artUrl;
+
+    /** The title's artwork fills the screen until the first picture, when the app sent one. */
+    void showArt(String url) {
+        if (url == null || url.isEmpty() || url.equals(artUrl)) return;
+        artUrl = url;
+        loadingArt.setAlpha(0f);
+        loadThumbnail(url, loadingArt);
+    }
+
+    void showLoadingLayer() {
+        loadingLayer.animate().cancel();
+        loadingLayer.setAlpha(1f);
+        loadingLayer.setVisibility(View.VISIBLE);
+    }
+
+    void hideLoadingLayer() {
+        if (loadingLayer.getVisibility() != View.VISIBLE) return;
+        loadingLayer.animate().cancel();
+        loadingLayer.animate().alpha(0f).setDuration(320)
+                .withEndAction(() -> loadingLayer.setVisibility(View.GONE)).start();
+    }
+
+    /** The ring takes the place of the play button's picture; the button itself still works. */
+    void showSpinner(boolean on) {
+        bufferingSpinner.setVisibility(on ? View.VISIBLE : View.GONE);
+        btnPlayPause.setImageAlpha(on ? 0 : 255);
+    }
+
+    /** What can be used right now: nothing to play or seek while there is no stream. */
+    void updateControlParts() {
+        boolean problem = showsProblem();
+        // A page with its own player has no stream of ours to control, but its servers can be changed.
+        boolean nothing = player == null && findViewById(R.id.embed_web_container).getVisibility() != View.VISIBLE;
+        centerControls.setVisibility(problem || player == null || awaitingStream ? View.INVISIBLE : View.VISIBLE);
+        bottomBar.setVisibility(problem || nothing ? View.INVISIBLE : View.VISIBLE);
+        if (!isTv()) {
+            brightnessControl.setVisibility(problem || player == null ? View.INVISIBLE : View.VISIBLE);
+            volumeControl.setVisibility(problem || player == null || firstPostPlayButton() != null ? View.INVISIBLE : View.VISIBLE);
+        }
+        if (problem) postPlayContainer.setVisibility(View.GONE);
+        else if (!screenLocked && !inPip()) postPlayContainer.setVisibility(View.VISIBLE);
+    }
+
+    // ---- When something went wrong ------------------------------------------------------------------
+
+    boolean showsProblem() {
+        return errorOverlay.getVisibility() == View.VISIBLE;
+    }
+
+    void hideProblem() {
+        if (!showsProblem()) return;
+        errorOverlay.setVisibility(View.GONE);
+        updateControlParts();
+    }
+
+    /**
+     * Nothing more will happen by itself: one plain sentence and the ways on. What exactly failed goes
+     * to the app's error report, not on the screen.
+     */
+    void showProblem(String sentence, Runnable tryAgain) {
+        boolean offline = !offlinePlayback && !isOnline();
+        textErrorMessage.setText(offline ? "You're offline. Your downloads still work." : sentence);
+        btnRetry.setOnClickListener(v -> tryAgain.run());
+        btnOtherWay.setVisibility(offlinePlayback ? View.GONE : View.VISIBLE);
+        btnOtherWay.setText(offline ? "Open Downloads" : "Try another server");
+        btnOtherWay.setOnClickListener(v -> {
+            if (offline) {
+                ExoPlayerPlugin.notifyOpenDownloads();
+                finish();
+            } else {
+                tryAnotherServer();
+            }
+        });
+        showSpinner(false);
+        if (menus != null) menus.close();
+        errorOverlay.setVisibility(View.VISIBLE);
+        updateControlParts();
+        setControlsVisible(true);
+        handler.removeCallbacks(hideControlsRunnable);
+        if (remote.inUse() || isTv()) btnRetry.requestFocus();
+    }
+
+    boolean isOnline() {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return true;
+            android.net.NetworkCapabilities now = cm.getNetworkCapabilities(cm.getActiveNetwork());
+            return now != null && now.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (RuntimeException e) {
+            return true; // no answer is no reason to say "offline"
+        }
+    }
+
+
     // The screen must not time out while an episode is playing (or briefly
     // buffering with play intended); once paused, ended or failed the
     // normal screen timeout applies again.
@@ -781,6 +892,8 @@ public abstract class PlayerScreen extends AppCompatActivity {
         onStreamReleased();
         handler.removeCallbacks(progressTicker);
         handler.removeCallbacks(autoRetryRunnable);
+        handler.removeCallbacks(gatheredSeek);
+        seekTargetMs = -1;
         if (player != null) {
             player.release();
             player = null;
@@ -799,38 +912,33 @@ public abstract class PlayerScreen extends AppCompatActivity {
         if (player != null) {
             player.pause();
         } else {
+            showLoadingLayer();
             seekBar.setProgress(0);
             seekBar.setSecondaryProgress(0);
             textRemainingTime.setText("");
             btnPlayPause.setImageResource(R.drawable.ic_play);
         }
-        errorOverlay.setVisibility(View.GONE);
+        hideProblem();
         hidePostPlay();
         btnSkipIntro.setVisibility(View.GONE);
         btnSkipOutro.setVisibility(View.GONE);
-        bufferingSpinner.setVisibility(View.VISIBLE);
+        showSpinner(true);
+        updateControlParts();
         setControlsVisible(true);
         handler.removeCallbacks(hideControlsRunnable);
         handler.removeCallbacks(loadingWatchdog);
         handler.postDelayed(loadingWatchdog, LOADING_WATCHDOG_MS);
     }
 
-    // The app never answered the loading state with a stream. Retry asks it
-    // for this same episode again (as if it had been picked from the list).
     void showLoadingStalled() {
         if (!awaitingStream) return; // a stream did arrive
         nextEpisodeTriggered = false;
         final String episode = episodeNumber;
-        bufferingSpinner.setVisibility(View.GONE);
-        textErrorMessage.setText("This episode is taking too long to load.");
-        btnRetry.setText("Retry");
-        btnRetry.setOnClickListener(v -> retryFresh(() -> {
+        showProblem("This is taking too long to start.", () -> retryFresh(() -> {
             // Native lookup failed too: ask the app, as if picked from the list.
             ExoPlayerPlugin.notifyEpisodeSelected(animeTitle, episode, episode);
             showLoadingState();
         }));
-        errorOverlay.setVisibility(View.VISIBLE);
-        setControlsVisible(true);
     }
 
     // Next episode / audio switch / episode pick: JS re-resolves the stream
@@ -856,6 +964,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
         }
         applyEpisodeLabel("");
         btnNextEp.setVisibility(nextEpisodeNumber() != null ? View.VISIBLE : View.GONE);
+        fitActions();
         showLoadingState();
     }
 
@@ -874,7 +983,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
         final long resumeAt = Math.max(lastKnownPositionMs, player != null ? player.getCurrentPosition() : 0);
         final String number = episodeNumber;
         final String mode = currentMode;
-        errorOverlay.setVisibility(View.GONE);
+        hideProblem();
         showLoadingState();
         resolveNatively(number, mode, resumeAt, true, true, fallback);
     }
@@ -891,12 +1000,8 @@ public abstract class PlayerScreen extends AppCompatActivity {
         nextEpisodeTriggered = false;
         releasePlayer();
         playerView.setPlayer(null);
-        bufferingSpinner.setVisibility(View.GONE);
-        textErrorMessage.setText(message);
-        // Retry asks the app for this same title again (the failed link is forgotten and another
-        // server is tried); the back arrow at the top still leaves the player.
-        btnRetry.setText("Retry");
-        btnRetry.setOnClickListener(v -> {
+        // Try again asks the app for this same title once more (the failed link is forgotten).
+        showProblem(message, () -> {
             final String number = episodeNumber;
             final String mode = currentMode;
             final String title = animeTitle;
@@ -906,47 +1011,40 @@ public abstract class PlayerScreen extends AppCompatActivity {
                 finish(); // the app is not listening any more: nothing to retry with
             }
         });
-        errorOverlay.setVisibility(View.VISIBLE);
-        setControlsVisible(true);
     }
 
     void bindViews() {
         playerView = findViewById(R.id.player_view);
+        // The picture effects are drawn for the size on screen.
+        playerView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (r - l != or - ol || b - t != ob - ot) updateEnhanceViewMetrics();
+        });
         controlsRoot = findViewById(R.id.controls_root);
-        scrimTop = findViewById(R.id.scrim_top);
-        scrimBottom = findViewById(R.id.scrim_bottom);
+        centerControls = findViewById(R.id.center_controls);
+        bottomBar = findViewById(R.id.bottom_bar);
+        actionRow = findViewById(R.id.action_row);
         btnPlayPause = findViewById(R.id.btn_play_pause);
         btnBack = findViewById(R.id.btn_back);
         btnRewind = findViewById(R.id.btn_rewind);
         btnForward = findViewById(R.id.btn_forward);
         btnSpeed = findViewById(R.id.btn_speed);
-        textSpeedLabel = findViewById(R.id.text_speed_label);
         btnLock = findViewById(R.id.btn_lock);
         btnEpisodes = findViewById(R.id.btn_episodes);
         btnPip = findViewById(R.id.btn_pip);
         btnAspectRatio = findViewById(R.id.btn_aspect_ratio);
         btnQuality = findViewById(R.id.btn_quality);
-        btnEnhance = findViewById(R.id.btn_enhance);
-        if (playerView != null) {
-            playerView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-                if (r - l != or - ol || b - t != ob - ot) updateEnhanceViewMetrics();
-            });
-        }
-        for (TextView btn : new TextView[]{btnPip, btnAspectRatio, btnQuality, btnEnhance}) {
-            if (btn == null) continue;
-            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-            bg.setCornerRadius(4f * getResources().getDisplayMetrics().density);
-            bg.setColor(android.graphics.Color.argb(165, 20, 20, 20));
-            bg.setStroke(Math.round(1.5f * getResources().getDisplayMetrics().density), android.graphics.Color.argb(220, 255, 255, 255));
-            btn.setBackground(bg);
-        }
+        btnMore = findViewById(R.id.btn_more);
+        btnSleep = findViewById(R.id.btn_sleep);
         btnAudioSubs = findViewById(R.id.btn_audio_subs);
         btnNextEp = findViewById(R.id.btn_next_ep);
         btnSkipIntro = findViewById(R.id.btn_skip_intro);
         btnSkipOutro = findViewById(R.id.btn_skip_outro);
         btnWatchCredits = findViewById(R.id.btn_watch_credits);
         btnNextEpisode = findViewById(R.id.btn_next_episode);
+        btnNextEpisode.setClipToOutline(true);
         nextEpisodeFill = findViewById(R.id.next_episode_fill);
+        nextEpisodeFill.setPivotX(0f);
+        nextEpisodeFill.setScaleX(0f);
         postPlayContainer = findViewById(R.id.post_play_container);
         unlockContainer = findViewById(R.id.unlock_container);
         btnUnlock = findViewById(R.id.btn_unlock);
@@ -956,124 +1054,76 @@ public abstract class PlayerScreen extends AppCompatActivity {
         gestureIndicator = findViewById(R.id.gesture_indicator);
         bufferingSpinner = findViewById(R.id.buffering_spinner);
         seekBar = findViewById(R.id.seek_bar);
+        brightnessControl = findViewById(R.id.brightness_control);
+        volumeControl = findViewById(R.id.volume_control);
         sliderBrightness = findViewById(R.id.slider_brightness);
         sliderVolume = findViewById(R.id.slider_volume);
+        loadingLayer = findViewById(R.id.loading_layer);
+        loadingArt = findViewById(R.id.loading_art);
+        loadingTitle = findViewById(R.id.loading_title);
         errorOverlay = findViewById(R.id.error_overlay);
         textErrorMessage = findViewById(R.id.text_error_message);
         btnRetry = findViewById(R.id.btn_retry);
+        btnOtherWay = findViewById(R.id.btn_other_way);
         seekPreviewContainer = findViewById(R.id.seek_preview_container);
         seekPreviewCard = findViewById(R.id.seek_preview_card);
         seekPreviewVideo = findViewById(R.id.seek_preview_video);
         seekPreviewImage = findViewById(R.id.seek_preview_image);
         seekPreviewTime = findViewById(R.id.seek_preview_time);
+        if (isTv()) {
+            // No touch: nothing to lock, no small window, and the remote has its own volume keys.
+            for (View v : new View[]{btnLock, btnPip, btnAspectRatio, brightnessControl, volumeControl}) v.setVisibility(View.GONE);
+        } else if (!pipSupported()) {
+            btnPip.setVisibility(View.GONE);
+        }
+        actionRow.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (r - l != or - ol) handler.post(this::fitActions);
+        });
     }
 
-    // Netflix look: bare white icons over bounded top/bottom scrims, square-
-    // cornered outlined skip buttons, a white "Next Episode" button that
-    // fills up as it counts down, and a red seek bar (tinted in the layout).
-    void styleGlassChrome() {
-        float density = getResources().getDisplayMetrics().density;
+    private Boolean tv;
 
-        for (TextView skip : new TextView[]{btnSkipIntro, btnSkipOutro, btnWatchCredits}) {
-            GradientDrawable bg = new GradientDrawable();
-            bg.setCornerRadius(4f * density);
-            bg.setColor(Color.argb(165, 20, 20, 20));
-            bg.setStroke(Math.round(1.5f * density), Color.argb(220, 255, 255, 255));
-            skip.setBackground(bg);
+    /** A TV, or anything else without a touch screen. */
+    boolean isTv() {
+        if (tv == null) {
+            int type = getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_TYPE_MASK;
+            tv = type == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+                    || !getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN);
         }
-
-        // "Next Episode" is the same glass pill as Skip Intro / Skip Outro (set in applyLiquidGlass);
-        // its countdown is a soft white fill that sweeps across the pill, clipped to its shape.
-        btnNextEpisode.setClipToOutline(true);
-        nextEpisodeFill.setBackgroundColor(Color.argb(70, 255, 255, 255));
-        nextEpisodeFill.setPivotX(0f);
-        nextEpisodeFill.setScaleX(0f);
-
-        GradientDrawable unlockBg = new GradientDrawable();
-        unlockBg.setShape(GradientDrawable.OVAL);
-        unlockBg.setColor(Color.argb(128, 0, 0, 0));
-        unlockBg.setStroke(Math.round(2 * density), Color.WHITE);
-        btnUnlock.setBackground(unlockBg);
-
-        darkPanel(gestureIndicator, 24f, 0.6f);
-        darkPanel(errorOverlay, 6f, 0.92f);
-        GradientDrawable retryBg = new GradientDrawable();
-        retryBg.setCornerRadius(4f * density);
-        retryBg.setColor(Color.WHITE);
-        btnRetry.setBackground(retryBg);
-
-        darkPanel(seekPreviewTime, 18f, 0.8f);
-        GradientDrawable previewBg = new GradientDrawable();
-        previewBg.setCornerRadius(8f * density);
-        previewBg.setColor(Color.BLACK);
-        previewBg.setStroke(Math.round(1.5f * density), Color.argb(200, 255, 255, 255));
-        seekPreviewCard.setBackground(previewBg);
-        seekPreviewCard.setClipToOutline(true);
-
-        // Captions: white with a black outline reads on any scene.
-        // Keep the last frame on screen while a new stream replaces the player
-        // (audio switch, next episode) instead of flashing black.
-        playerView.setKeepContentOnPlayerReset(true);
-        SubtitleView subtitleView = playerView.getSubtitleView();
-        if (subtitleView != null) {
-            VideoEnhance.applySubtitleStyle(this, subtitleView);
-        }
-
-        // A light dim over the whole picture while the controls show (it fades with them): the
-        // white controls stayed unreadable over bright scenes with only the edge gradients.
-        controlsRoot.setBackgroundColor(Color.argb(80, 0, 0, 0));
-        scrimTop.setBackground(edgeScrim(GradientDrawable.Orientation.TOP_BOTTOM));
-        scrimBottom.setBackground(edgeScrim(GradientDrawable.Orientation.BOTTOM_TOP));
-        // Chrome starts out visible, so start the skip buttons above it.
-        postPlayContainer.setTranslationY(-dp(84));
-        applyLiquidGlass();
+        return tv;
     }
 
-    // ---- Liquid glass -------------------------------------------------------------------------
-    // The same look as the apps' own buttons: a translucent pane, brighter at the top like light on
-    // curved glass, over a faint dark base (readable on bright scenes), with a bright hairline rim.
+    // The names beside the icons, the first to go first when the row is too wide for the screen.
+    private static final int[] ACTION_NAMES = {R.id.btn_more, R.id.btn_next_ep, R.id.btn_episodes, R.id.btn_audio_subs};
 
-    android.graphics.drawable.Drawable glass(boolean round, float radiusDp, boolean strong) {
-        float d = getResources().getDisplayMetrics().density;
-        GradientDrawable base = new GradientDrawable();
-        GradientDrawable pane = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{
-                Color.argb(strong ? 46 : 34, 255, 255, 255), Color.argb(strong ? 14 : 8, 255, 255, 255)});
-        if (round) {
-            base.setShape(GradientDrawable.OVAL);
-            pane.setShape(GradientDrawable.OVAL);
-        } else {
-            base.setCornerRadius(radiusDp * d);
-            pane.setCornerRadius(radiusDp * d);
+    void fitActions() {
+        int room = actionRow.getWidth();
+        if (room <= 0) return;
+        for (int id : ACTION_NAMES) nameAction(findViewById(id), true);
+        for (int id : ACTION_NAMES) {
+            if (actionsWidth() <= room) return;
+            nameAction(findViewById(id), false);
         }
-        base.setColor(Color.argb(strong ? 40 : 28, 0, 0, 0));
-        pane.setStroke(Math.max(1, Math.round(d)), Color.argb(strong ? 150 : 110, 255, 255, 255));
-        return new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{base, pane});
     }
 
-    void applyLiquidGlass() {
-        // Round glass behind the transport controls and the icon buttons.
-        for (View v : new View[]{btnPlayPause, btnRewind, btnForward, btnBack, btnUnlock}) {
-            if (v != null) v.setBackground(glass(true, 0, v == btnPlayPause));
+    private void nameAction(TextView button, boolean named) {
+        if (button.getTag() == null) button.setTag(button.getText());
+        CharSequence name = named ? (CharSequence) button.getTag() : "";
+        if (!android.text.TextUtils.equals(button.getText(), name)) button.setText(name);
+        button.setCompoundDrawablePadding(named ? dp(8) : 0);
+        button.setPaddingRelative(dp(12), 0, dp(named ? 14 : 12), 0);
+    }
+
+    private int actionsWidth() {
+        int width = 0;
+        for (int i = 0; i < actionRow.getChildCount(); i++) {
+            View child = actionRow.getChildAt(i);
+            if (!(child instanceof TextView) || child.getVisibility() == View.GONE) continue;
+            child.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.makeMeasureSpec(dp(48), View.MeasureSpec.EXACTLY));
+            android.view.ViewGroup.MarginLayoutParams at = (android.view.ViewGroup.MarginLayoutParams) child.getLayoutParams();
+            width += child.getMeasuredWidth() + at.getMarginStart() + at.getMarginEnd();
         }
-        if (btnPlayPause != null) btnPlayPause.setPadding(dp(18), dp(18), dp(18), dp(18));
-        if (btnBack != null) btnBack.setPadding(dp(8), dp(8), dp(8), dp(8));
-        // Pills for the labelled buttons: top bar, bottom action row, skip / credits.
-        for (View v : new View[]{btnPip, btnAspectRatio, btnQuality, btnEnhance}) {
-            if (v == null) continue;
-            v.setBackground(glass(false, 22, false));
-            v.setPadding(Math.max(v.getPaddingLeft(), dp(14)), Math.max(v.getPaddingTop(), dp(8)), Math.max(v.getPaddingRight(), dp(14)), Math.max(v.getPaddingBottom(), dp(8)));
-        }
-        for (TextView v : new TextView[]{btnSkipIntro, btnSkipOutro, btnWatchCredits}) {
-            if (v != null) v.setBackground(glass(false, 22, true));
-        }
-        if (btnNextEpisode != null) btnNextEpisode.setBackground(glass(false, 22, true));
-        // Bottom action row: no glass until tapped (see highlightAction).
-        for (View v : new View[]{btnSpeed, btnLock, btnEpisodes, btnAudioSubs, btnNextEp}) {
-            if (v == null) continue;
-            v.setBackground(null);
-            v.setPadding(dp(14), dp(8), dp(14), dp(8));
-        }
-        if (gestureIndicator != null) gestureIndicator.setBackground(glass(false, 24, true));
+        return width;
     }
 
     void updateSubtitleSync() {
@@ -1129,45 +1179,6 @@ public abstract class PlayerScreen extends AppCompatActivity {
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT, android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
     }
 
-    View activeAction;
-
-    /** Tapped bottom option: glass highlight + slight magnification, then its popup opens. */
-    void highlightAction(View v, Runnable action) {
-        clearActiveAction();
-        activeAction = v;
-        v.setBackground(glass(false, 22, true));
-        v.animate().scaleX(1.12f).scaleY(1.12f).setDuration(140).start();
-        handler.postDelayed(() -> {
-            if (isFinishing() || isDestroyed()) return;
-            action.run();
-            // Actions that open no popup (Lock, Next Ep.) just flash the highlight.
-            handler.postDelayed(() -> { if (activeAction == v && !panelOpen) clearActiveAction(); }, 350);
-        }, 120);
-    }
-
-    void clearActiveAction() {
-        if (activeAction == null) return;
-        activeAction.animate().scaleX(1f).scaleY(1f).setDuration(140).start();
-        activeAction.setBackground(null);
-        activeAction = null;
-    }
-
-    boolean panelOpen = false;
-    // The panel or episode list on screen, dismissed in onDestroy so its window never leaks.
-    Dialog openPanel;
-
-    void darkPanel(View view, float radiusDp, float alpha) {
-        float density = getResources().getDisplayMetrics().density;
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(radiusDp * density);
-        bg.setColor(Color.argb(Math.round(alpha * 255), 20, 20, 20));
-        view.setBackground(bg);
-    }
-
-    GradientDrawable edgeScrim(GradientDrawable.Orientation orientation) {
-        return new GradientDrawable(orientation, new int[]{Color.argb(190, 0, 0, 0), Color.argb(90, 0, 0, 0), Color.argb(0, 0, 0, 0)});
-    }
-
     void readInitialBrightness() {
         try {
             int sys = Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS);
@@ -1203,34 +1214,18 @@ public abstract class PlayerScreen extends AppCompatActivity {
             hidePostPlay();
         });
         btnNextEpisode.setOnClickListener(v -> triggerNextEpisode());
-        btnSpeed.setOnClickListener(v -> highlightAction(v, () -> showSpeedPanel()));
-        btnLock.setOnClickListener(v -> highlightAction(v, () -> lockScreen()));
+        btnSpeed.setOnClickListener(v -> menus.speed());
+        btnLock.setOnClickListener(v -> lockScreen());
         btnUnlock.setOnClickListener(v -> unlockScreen());
-        btnAudioSubs.setOnClickListener(v -> highlightAction(v, () -> showAudioSubtitlesMenu(v)));
-        btnEpisodes.setOnClickListener(v -> highlightAction(v, () -> showEpisodeMenu(v)));
-        if (btnAspectRatio != null) btnAspectRatio.setOnClickListener(v -> toggleAspectRatio());
-        if (btnEnhance != null) {
-            btnEnhance.setOnClickListener(this::showEnhanceMenu);
-            // Long-press: switch video enhancement on or off (the chosen settings stay as they are).
-            btnEnhance.setOnLongClickListener(v -> {
-                boolean on = !VideoEnhance.isEnabled(this);
-                setVideoEnhance(on);
-                android.widget.Toast.makeText(this, on
-                        ? "Video enhance on"
-                        : "Video enhance off - original picture", android.widget.Toast.LENGTH_SHORT).show();
-                return true;
-            });
-            updateEnhanceButton();
-        }
+        btnAudioSubs.setOnClickListener(v -> menus.audioAndSubtitles());
+        btnEpisodes.setOnClickListener(v -> menus.episodes());
+        btnQuality.setOnClickListener(v -> menus.quality());
+        btnMore.setOnClickListener(v -> menus.more());
+        btnSleep.setOnClickListener(v -> menus.sleep());
+        btnAspectRatio.setOnClickListener(v -> toggleAspectRatio());
+        btnPip.setOnClickListener(v -> enterPip());
+        btnNextEp.setOnClickListener(v -> triggerNextEpisode());
         registerEnhanceThermalGuard();
-        if (btnQuality != null) btnQuality.setOnClickListener(this::showQualityMenu);
-        styleQualityButton();
-        if (btnPip != null) {
-            btnPip.setVisibility(pipSupported() ? View.VISIBLE : View.GONE);
-            btnPip.setOnClickListener(v -> enterPip());
-        }
-        btnNextEp.setOnClickListener(v -> highlightAction(v, () -> triggerNextEpisode()));
-        btnRetry.setOnClickListener(v -> retryPlayback());
 
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
@@ -1515,128 +1510,6 @@ public abstract class PlayerScreen extends AppCompatActivity {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    // Full-screen, near-black Netflix panel with a close "X" in the top-right
-    // corner. The caller fills `content`; the returned dialog is already
-    // showing.
-    // Floating card over the video (Speed, Audio & Subtitles, Quality): a dark translucent rounded
-    // card with a hairline rim, centred, with the video still visible around it. [compact] cards
-    // (Speed) are only as tall as their content; the others take most of the height for their lists.
-    Dialog showPanel(View content, boolean compact) {
-        // A window can't be added while the player is closing (BadTokenException).
-        if (isFinishing() || isDestroyed()) return null;
-        Dialog dialog = new Dialog(this);
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        android.widget.FrameLayout root = new android.widget.FrameLayout(this);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.argb(230, 20, 20, 20));
-        bg.setCornerRadius(dp(16));
-        bg.setStroke(Math.max(1, dp(1)), Color.argb(60, 255, 255, 255));
-        root.setBackground(bg);
-        root.setPadding(dp(24), dp(16), dp(16), dp(compact ? 24 : 12));
-
-        root.addView(content, new android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                compact ? android.widget.FrameLayout.LayoutParams.WRAP_CONTENT : android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
-
-        ImageView close = new ImageView(this);
-        close.setImageResource(R.drawable.ic_close);
-        close.setPadding(dp(8), dp(8), dp(8), dp(8));
-        close.setContentDescription("Close");
-        close.setOnClickListener(v -> dialog.dismiss());
-        root.addView(close, new android.widget.FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP | Gravity.END));
-
-        dialog.setContentView(root);
-        dialog.setCanceledOnTouchOutside(true);
-        Window window = dialog.getWindow();
-        if (window != null) {
-            int screenW = getResources().getDisplayMetrics().widthPixels;
-            int screenH = getResources().getDisplayMetrics().heightPixels;
-            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            window.setLayout(Math.min(dp(compact ? 640 : 760), Math.round(screenW * 0.86f)),
-                    compact ? WindowManager.LayoutParams.WRAP_CONTENT : Math.round(screenH * 0.8f));
-            window.setGravity(Gravity.CENTER);
-            window.setDimAmount(0.45f);
-            // Show without taking focus first so the system bars don't pop
-            // back in over the immersive player.
-            window.setFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
-            window.getDecorView().setSystemUiVisibility(getWindow().getDecorView().getSystemUiVisibility());
-        }
-        handler.removeCallbacks(hideControlsRunnable);
-        panelOpen = true;
-        openPanel = dialog;
-        dialog.setOnDismissListener(d -> {
-            panelOpen = false;
-            if (openPanel == dialog) openPanel = null;
-            clearActiveAction();
-            scheduleAutoHide();
-        });
-        dialog.show();
-        if (window != null) window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
-        return dialog;
-    }
-
-    // One selectable column ("Audio", "Subtitles", "Video Quality"): white
-    // bold + checkmark for the active row, grey for the rest. Picking a row
-    // runs its action and moves the checkmark there.
-    View buildOptionColumn(String title, java.util.List<MenuRow> rows) {
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-
-        TextView header = new TextView(this);
-        header.setText(title);
-        header.setTextColor(Color.WHITE);
-        header.setTextSize(18);
-        header.setTypeface(header.getTypeface(), android.graphics.Typeface.BOLD);
-        header.setPadding(0, 0, 0, dp(12));
-        column.addView(header);
-
-        java.util.List<ImageView> checks = new java.util.ArrayList<>();
-        java.util.List<TextView> labels = new java.util.ArrayList<>();
-        for (int i = 0; i < rows.size(); i++) {
-            MenuRow row = rows.get(i);
-            LinearLayout rowView = new LinearLayout(this);
-            rowView.setOrientation(LinearLayout.HORIZONTAL);
-            rowView.setGravity(Gravity.CENTER_VERTICAL);
-            rowView.setPadding(0, dp(9), dp(8), dp(9));
-            rowView.setClickable(true);
-
-            ImageView check = new ImageView(this);
-            check.setImageResource(R.drawable.ic_check);
-            check.setVisibility(row.selected ? View.VISIBLE : View.INVISIBLE);
-            LinearLayout.LayoutParams checkParams = new LinearLayout.LayoutParams(dp(20), dp(20));
-            checkParams.setMarginEnd(dp(8));
-            rowView.addView(check, checkParams);
-
-            TextView label = new TextView(this);
-            label.setText(row.label);
-            label.setTextSize(15);
-            styleOptionLabel(label, row.selected);
-            rowView.addView(label);
-
-            checks.add(check);
-            labels.add(label);
-            final int index = i;
-            rowView.setOnClickListener(v -> {
-                for (int j = 0; j < checks.size(); j++) {
-                    checks.get(j).setVisibility(j == index ? View.VISIBLE : View.INVISIBLE);
-                    styleOptionLabel(labels.get(j), j == index);
-                }
-                row.onSelect.run();
-            });
-            column.addView(rowView);
-        }
-
-        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
-        scroll.addView(column);
-        return scroll;
-    }
-
-    void styleOptionLabel(TextView label, boolean selected) {
-        label.setTextColor(selected ? Color.WHITE : Color.parseColor("#A3A3A3"));
-        label.setTypeface(null, selected ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
-    }
-
     // Netflix's "Audio & Subtitles" screen: side-by-side columns. Audio is
     // the sub/dub choice (re-resolved by JS), Subtitles lists "Off" plus
     // every track this stream really has. Video quality has its own button
@@ -1654,50 +1527,10 @@ public abstract class PlayerScreen extends AppCompatActivity {
         return PlayerRules.trustedCodes(labels.toArray(new String[0]), codes.toArray(new String[0]));
     }
 
-    // "Audio & Subtitles": the audio this app offers, and "Off" plus every subtitle track the stream has.
-    void showAudioSubtitlesMenu(View anchor) {
-        LinearLayout columns = new LinearLayout(this);
-        columns.setOrientation(LinearLayout.HORIZONTAL);
-        columns.setPadding(0, dp(8), dp(40), 0);
-        final Dialog[] dialogRef = new Dialog[1];
-
-        // Audio: the languages the stream itself carries (movies and series
-        // have no separate sub/dub variants).
-        java.util.List<MenuRow> audioRows = audioChoices(() -> { if (dialogRef[0] != null) dialogRef[0].dismiss(); });
-        columns.addView(buildOptionColumn("Audio", audioRows), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
-
-        java.util.List<MenuRow> subtitleRows = new java.util.ArrayList<>();
-        subtitleRows.add(new MenuRow("Off", currentSubtitleLabel == null, () -> selectSubtitle(null)));
-        // The tracks the player really reports win; the labels from the
-        // stream's own list are only used before it has reported any.
-        java.util.List<String> menuLabels = new java.util.ArrayList<>();
-        for (TextTrackOption option : textTracks) menuLabels.add(option.label);
-        if (menuLabels.isEmpty()) menuLabels.addAll(subtitleLabels);
-        for (String label : menuLabels) {
-            subtitleRows.add(new MenuRow(label, label.equals(currentSubtitleLabel), () -> selectSubtitle(label)));
-        }
-        columns.addView(buildOptionColumn("Subtitles", subtitleRows), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
-
-        dialogRef[0] = showPanel(columns, false);
-    }
-
     static final String[] ASPECT_RATIO_KEYS = new String[]{"fit", "crop", "fill"};
-
-    // The quality button carries the quality icon beside its label ("Auto", "1080p").
-    void styleQualityButton() {
-        if (btnQuality == null) return;
-        android.graphics.drawable.Drawable icon = getDrawable(R.drawable.ic_quality);
-        if (icon == null) return;
-        icon = icon.mutate();
-        icon.setTint(Color.WHITE);
-        icon.setBounds(0, 0, dp(16), dp(16));
-        btnQuality.setCompoundDrawablesRelative(icon, null, null, null);
-        btnQuality.setCompoundDrawablePadding(dp(6));
-    }
 
     // The button shows what is playing: "Auto" while the player picks, else the chosen rendition.
     void updateQualityButtonText() {
-        if (btnQuality == null) return;
         String label = "Auto";
         if (useAdaptiveQualityMenu) {
             for (VideoQualityOption option : videoQualityOptions) {
@@ -1707,53 +1540,13 @@ public abstract class PlayerScreen extends AppCompatActivity {
             label = currentQualityLabel;
         }
         btnQuality.setText(label);
-    }
-
-    // Video quality on its own panel (it used to be a column of Audio & Subtitles). Only real choices
-    // are listed; a stream with one rendition says so instead of offering choices that do nothing.
-    void showQualityMenu(View anchor) {
-        LinearLayout columns = new LinearLayout(this);
-        columns.setOrientation(LinearLayout.HORIZONTAL);
-        columns.setPadding(0, dp(8), dp(40), 0);
-        columns.setGravity(Gravity.CENTER_HORIZONTAL);
-        final Dialog[] dialogRef = new Dialog[1];
-
-        java.util.List<MenuRow> qualityRows = new java.util.ArrayList<>();
-        if (useAdaptiveQualityMenu && !videoQualityOptions.isEmpty()) {
-            qualityRows.add(new MenuRow("Auto", currentVideoTrackIndex == -1, () -> {
-                selectVideoQuality(-1);
-                updateQualityButtonText();
-                if (dialogRef[0] != null) dialogRef[0].dismiss();
-            }));
-            for (VideoQualityOption option : videoQualityOptions) {
-                qualityRows.add(new MenuRow(option.label, option.trackIndex == currentVideoTrackIndex, () -> {
-                    selectVideoQuality(option.trackIndex);
-                    updateQualityButtonText();
-                    if (dialogRef[0] != null) dialogRef[0].dismiss();
-                }));
-            }
-        } else if (qualityOptions.size() > 1) {
-            for (QualityOption option : qualityOptions) {
-                qualityRows.add(new MenuRow(option.label, option.label.equals(currentQualityLabel), () -> {
-                    // Rebuilds the player - close the panel first.
-                    if (dialogRef[0] != null) dialogRef[0].dismiss();
-                    switchQuality(option);
-                    updateQualityButtonText();
-                }));
-            }
-        } else {
-            String only = currentQualityLabel != null && !currentQualityLabel.isEmpty() ? currentQualityLabel + " (only quality)" : "Auto (only quality)";
-            qualityRows.add(new MenuRow(only, true, () -> { if (dialogRef[0] != null) dialogRef[0].dismiss(); }));
-        }
-
-        columns.addView(buildOptionColumn("Video Quality", qualityRows), new LinearLayout.LayoutParams(dp(240), LinearLayout.LayoutParams.MATCH_PARENT));
-        columns.addView(buildStreamDetails(), new LinearLayout.LayoutParams(dp(280), LinearLayout.LayoutParams.WRAP_CONTENT));
-        dialogRef[0] = showPanel(columns, false);
+        btnQuality.setContentDescription("Quality, " + label);
+        fitActions();
     }
 
     // "Stream details": the renditions and audio tracks the player really found in this stream (or
     // the source's separate quality files), so a one-quality or one-language source is plain to see.
-    View buildStreamDetails() {
+    String streamDetails() {
         java.util.List<Integer> heights = new java.util.ArrayList<>();
         java.util.List<String> audio = new java.util.ArrayList<>();
         if (player != null) {
@@ -1771,107 +1564,66 @@ public abstract class PlayerScreen extends AppCompatActivity {
         if (heights.size() <= 1) {
             for (QualityOption option : qualityOptions) heights.add(PlayerRules.qualityHeight(option.label));
         }
-        TextView details = new TextView(this);
-        details.setText("Stream details\n" + PlayerRules.streamSummary(heights, audio, currentServerId));
-        details.setTextColor(0xFFB3B3B3);
-        details.setTextSize(13);
-        details.setLineSpacing(dp(3), 1f);
-        details.setPadding(dp(24), dp(4), 0, 0);
-        return details;
-    }
-
-    // Netflix "Playback Speed": five stops on a line, the active one a big
-    // white dot, applied instantly.
-    void showSpeedPanel() {
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setGravity(Gravity.CENTER);
-
-        TextView title = new TextView(this);
-        title.setText("Playback Speed");
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(20);
-        title.setTypeface(title.getTypeface(), android.graphics.Typeface.BOLD);
-        title.setGravity(Gravity.CENTER);
-        content.addView(title);
-
-        android.widget.FrameLayout track = new android.widget.FrameLayout(this);
-        LinearLayout.LayoutParams trackParams = new LinearLayout.LayoutParams(Math.min(dp(560),
-                getResources().getDisplayMetrics().widthPixels - dp(80)), LinearLayout.LayoutParams.WRAP_CONTENT);
-        trackParams.topMargin = dp(32);
-        content.addView(track, trackParams);
-
-        // Rail through the dot centers (10% inset = half of one of the five stops).
-        View rail = new View(this);
-        rail.setBackgroundColor(Color.argb(128, 255, 255, 255));
-        android.widget.FrameLayout.LayoutParams railParams =
-                new android.widget.FrameLayout.LayoutParams(android.widget.FrameLayout.LayoutParams.MATCH_PARENT, dp(2));
-        railParams.topMargin = dp(13);
-        track.addView(rail, railParams);
-        track.post(() -> {
-            int inset = track.getWidth() / 10;
-            android.widget.FrameLayout.LayoutParams lp = (android.widget.FrameLayout.LayoutParams) rail.getLayoutParams();
-            lp.leftMargin = inset;
-            lp.rightMargin = inset;
-            rail.setLayoutParams(lp);
-        });
-
-        LinearLayout stops = new LinearLayout(this);
-        stops.setOrientation(LinearLayout.HORIZONTAL);
-        track.addView(stops, new android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT, android.widget.FrameLayout.LayoutParams.WRAP_CONTENT));
-
-        java.util.List<View> dots = new java.util.ArrayList<>();
-        java.util.List<TextView> labels = new java.util.ArrayList<>();
-        for (float speed : PLAYBACK_SPEEDS) {
-            LinearLayout stop = new LinearLayout(this);
-            stop.setOrientation(LinearLayout.VERTICAL);
-            stop.setGravity(Gravity.CENTER_HORIZONTAL);
-            stop.setClickable(true);
-
-            android.widget.FrameLayout dotBox = new android.widget.FrameLayout(this);
-            View dot = new View(this);
-            dotBox.addView(dot, new android.widget.FrameLayout.LayoutParams(dp(12), dp(12), Gravity.CENTER));
-            stop.addView(dotBox, new LinearLayout.LayoutParams(dp(28), dp(28)));
-
-            TextView label = new TextView(this);
-            label.setText(PlayerRules.formatSpeed(speed) + (speed == 1f ? " (Normal)" : ""));
-            label.setTextSize(13);
-            label.setGravity(Gravity.CENTER);
-            label.setPadding(0, dp(12), 0, 0);
-            stop.addView(label);
-
-            dots.add(dot);
-            labels.add(label);
-            stop.setOnClickListener(v -> {
-                setPlaybackSpeed(speed);
-                for (int i = 0; i < dots.size(); i++) styleSpeedStop(dots.get(i), labels.get(i), PLAYBACK_SPEEDS[i] == speed);
-            });
-            stops.addView(stop, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-            styleSpeedStop(dot, label, speed == playbackSpeed);
-        }
-
-        showPanel(content, true);
-    }
-
-    void styleSpeedStop(View dot, TextView label, boolean active) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.OVAL);
-        bg.setColor(active ? Color.WHITE : Color.parseColor("#A3A3A3"));
-        dot.setBackground(bg);
-        int size = active ? dp(24) : dp(12);
-        android.view.ViewGroup.LayoutParams lp = dot.getLayoutParams();
-        lp.width = size;
-        lp.height = size;
-        dot.setLayoutParams(lp);
-        label.setTextColor(active ? Color.WHITE : Color.parseColor("#A3A3A3"));
-        label.setTypeface(null, active ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+        return PlayerRules.streamSummary(heights, audio, currentServerId);
     }
 
     void setPlaybackSpeed(float speed) {
         playbackSpeed = speed;
         if (player != null) player.setPlaybackSpeed(speed);
-        textSpeedLabel.setText("Speed (" + PlayerRules.formatSpeed(speed) + ")");
+        btnSpeed.setText(PlayerRules.formatSpeed(speed));
+        btnSpeed.setContentDescription("Speed, " + PlayerRules.formatSpeed(speed));
+    }
+
+    /** The viewer's choice: remembered for this title. */
+    void pickSpeed(float speed) {
+        VideoEnhance.setSpeed(this, animeTitle, speed);
+        setPlaybackSpeed(speed);
+    }
+
+    // ---- Sleep timer --------------------------------------------------------------------------------
+
+    /** Minutes from now, -1 for the end of what is playing, 0 for off. */
+    void setSleepTimer(int minutes) {
+        if (minutes > 0) sleepTimer.startMinutes(minutes, android.os.SystemClock.elapsedRealtime());
+        else if (minutes < 0) sleepTimer.startUntilEnd();
+        else sleepTimer.cancel();
+        if (player != null) player.setVolume(1f);
+        updateSleepButton();
+    }
+
+    private void updateSleepButton() {
+        btnSleep.setVisibility(sleepTimer.isOn() ? View.VISIBLE : View.GONE);
+        String left = sleepTimer.label(android.os.SystemClock.elapsedRealtime());
+        if (!left.contentEquals(btnSleep.getText())) {
+            btnSleep.setText(left);
+            btnSleep.setContentDescription("Sleep timer, " + left);
+        }
+    }
+
+    private void tickSleepTimer() {
+        if (!sleepTimer.isOn() || player == null || awaitingStream) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (sleepTimer.isDue(now)) {
+            if (player.getPlayWhenReady()) {
+                player.pause();
+                endSleepTimer("Sleep timer: paused");
+            } else {
+                endSleepTimer(null);
+            }
+            return;
+        }
+        float volume = sleepTimer.volume(now);
+        if (player.getVolume() != volume) player.setVolume(volume);
+        updateSleepButton();
+    }
+
+    void endSleepTimer(String message) {
+        sleepTimer.cancel();
+        if (player != null) player.setVolume(1f);
+        updateSleepButton();
+        if (message == null) return;
+        showGestureIndicator(message);
+        showControls();
     }
 
     // Netflix screen lock: hides every control and ignores gestures; a tap
@@ -1881,6 +1633,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
         handler.removeCallbacks(hideControlsRunnable);
         setControlsVisible(false);
         postPlayContainer.setVisibility(View.GONE);
+        flashUnlockButton();
     }
 
     void unlockScreen() {
@@ -1895,6 +1648,14 @@ public abstract class PlayerScreen extends AppCompatActivity {
         unlockContainer.setVisibility(View.VISIBLE);
         handler.removeCallbacks(hideUnlockRunnable);
         handler.postDelayed(hideUnlockRunnable, UNLOCK_HINT_MS);
+    }
+
+    /** The tracks the player reports; before it has, the labels that came with the stream. */
+    java.util.List<String> subtitleChoices() {
+        java.util.List<String> labels = new java.util.ArrayList<>();
+        for (TextTrackOption option : textTracks) labels.add(option.label);
+        if (labels.isEmpty()) labels.addAll(subtitleLabels);
+        return labels;
     }
 
     void selectSubtitle(String label) {
@@ -2105,6 +1866,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
         android.graphics.Bitmap hit = thumbCache.get(url);
         if (hit != null) {
             view.setImageBitmap(hit);
+            view.setAlpha(1f);
             return;
         }
         if (thumbLoader.isShutdown()) return;
@@ -2141,181 +1903,11 @@ public abstract class PlayerScreen extends AppCompatActivity {
         thumbCache.put(url, bmp);
         final android.graphics.Bitmap done = bmp;
         handler.post(() -> {
-            if (!isDestroyed() && url.equals(view.getTag())) view.setImageBitmap(done);
-        });
-    }
-
-    // Netflix-style episode list over the video: a card with one row per episode - thumbnail (with
-    // the number), title and description - the playing one marked and scrolled into view. Closed by
-    // the close button, a tap outside, or back.
-    void showEpisodeMenu(View anchor) {
-        if (isFinishing() || isDestroyed()) return;
-        final float density = getResources().getDisplayMetrics().density;
-        int screenW = getResources().getDisplayMetrics().widthPixels;
-        int screenH = getResources().getDisplayMetrics().heightPixels;
-
-        Dialog dialog = new Dialog(this);
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable cardBg = new GradientDrawable();
-        cardBg.setColor(Color.parseColor("#E6141414"));
-        cardBg.setCornerRadius(12f * density);
-        cardBg.setStroke(Math.max(1, Math.round(density)), Color.argb(60, 255, 255, 255));
-        card.setBackground(cardBg);
-        card.setElevation(16f * density);
-        int pad = Math.round(16 * density);
-        card.setPadding(pad, Math.round(14 * density), pad, Math.round(8 * density));
-
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(0, 0, 0, Math.round(8 * density));
-
-        LinearLayout titles = new LinearLayout(this);
-        titles.setOrientation(LinearLayout.VERTICAL);
-        titles.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        TextView titleView = new TextView(this);
-        titleView.setText(animeTitle != null && !animeTitle.isEmpty() ? animeTitle : "Episodes");
-        titleView.setTextColor(Color.WHITE);
-        titleView.setTextSize(17);
-        titleView.setMaxLines(1);
-        titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        titleView.setTypeface(titleView.getTypeface(), android.graphics.Typeface.BOLD);
-        titles.addView(titleView);
-        TextView countView = new TextView(this);
-        countView.setText(episodeOptions.size() + " episodes");
-        countView.setTextColor(Color.parseColor("#B3B3B3"));
-        countView.setTextSize(12);
-        titles.addView(countView);
-        header.addView(titles);
-
-        ImageView close = new ImageView(this);
-        close.setImageResource(R.drawable.ic_close);
-        int closeSize = Math.round(36 * density);
-        close.setPadding(Math.round(6 * density), Math.round(6 * density), Math.round(6 * density), Math.round(6 * density));
-        close.setLayoutParams(new LinearLayout.LayoutParams(closeSize, closeSize));
-        close.setContentDescription("Close");
-        close.setOnClickListener(v -> dialog.dismiss());
-        header.addView(close);
-        card.addView(header);
-
-        final int thumbW = Math.round(136 * density);
-        final int thumbH = Math.round(77 * density);
-        android.widget.ListView list = new android.widget.ListView(this);
-        list.setDivider(null);
-        list.setVerticalScrollBarEnabled(false);
-        list.setSelector(new ColorDrawable(Color.TRANSPARENT));
-        list.setAdapter(new android.widget.BaseAdapter() {
-            @Override public int getCount() { return episodeOptions.size(); }
-            @Override public Object getItem(int i) { return episodeOptions.get(i); }
-            @Override public long getItemId(int i) { return i; }
-
-            @Override
-            public View getView(int position, View convert, android.view.ViewGroup parent) {
-                EpisodeOption option = episodeOptions.get(position);
-                boolean isCurrent = option.number.equals(episodeNumber);
-
-                LinearLayout row = new LinearLayout(parent.getContext());
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                int p = Math.round(8 * density);
-                row.setPadding(p, p, p, p);
-                GradientDrawable rowBg = new GradientDrawable();
-                rowBg.setCornerRadius(8f * density);
-                rowBg.setColor(isCurrent ? Color.argb(46, 255, 255, 255) : Color.TRANSPARENT);
-                row.setBackground(rowBg);
-
-                android.widget.FrameLayout thumbBox = new android.widget.FrameLayout(parent.getContext());
-                GradientDrawable thumbBg = new GradientDrawable();
-                thumbBg.setCornerRadius(6f * density);
-                thumbBg.setColor(Color.parseColor("#2F2F2F"));
-                thumbBox.setBackground(thumbBg);
-                thumbBox.setClipToOutline(true);
-                ImageView thumb = new ImageView(parent.getContext());
-                thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                thumbBox.addView(thumb, new android.widget.FrameLayout.LayoutParams(thumbW, thumbH));
-                TextView badge = new TextView(parent.getContext());
-                badge.setText(isCurrent ? "\u25B6 " + option.number : option.number);
-                badge.setTextColor(Color.WHITE);
-                badge.setTextSize(12);
-                badge.setTypeface(badge.getTypeface(), android.graphics.Typeface.BOLD);
-                badge.setPadding(Math.round(6 * density), Math.round(2 * density), Math.round(6 * density), Math.round(2 * density));
-                GradientDrawable badgeBg = new GradientDrawable();
-                badgeBg.setCornerRadius(4f * density);
-                badgeBg.setColor(Color.argb(170, 0, 0, 0));
-                badge.setBackground(badgeBg);
-                android.widget.FrameLayout.LayoutParams bp = new android.widget.FrameLayout.LayoutParams(
-                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
-                bp.setMargins(Math.round(6 * density), 0, 0, Math.round(6 * density));
-                thumbBox.addView(badge, bp);
-                row.addView(thumbBox, new LinearLayout.LayoutParams(thumbW, thumbH));
-                loadThumbnail(option.thumbnail, thumb);
-
-                LinearLayout text = new LinearLayout(parent.getContext());
-                text.setOrientation(LinearLayout.VERTICAL);
-                LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-                tp.setMarginStart(Math.round(12 * density));
-                TextView name = new TextView(parent.getContext());
-                name.setText(option.title != null && !option.title.isEmpty()
-                        ? option.number + ". " + option.title : "Episode " + option.number);
-                name.setTextColor(Color.WHITE);
-                name.setTextSize(14);
-                name.setMaxLines(2);
-                name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                name.setTypeface(name.getTypeface(), android.graphics.Typeface.BOLD);
-                text.addView(name);
-                if (option.synopsis != null && !option.synopsis.isEmpty()) {
-                    TextView desc = new TextView(parent.getContext());
-                    desc.setText(option.synopsis);
-                    desc.setTextColor(Color.parseColor("#B3B3B3"));
-                    desc.setTextSize(12);
-                    desc.setMaxLines(3);
-                    desc.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                    desc.setPadding(0, Math.round(3 * density), 0, 0);
-                    text.addView(desc);
-                }
-                row.addView(text, tp);
-                return row;
+            if (!isDestroyed() && url.equals(view.getTag())) {
+                view.setImageBitmap(done);
+                if (view.getAlpha() < 1f) view.animate().alpha(1f).setDuration(280).start();
             }
         });
-        list.setOnItemClickListener((parent, view, position, id) -> {
-            dialog.dismiss();
-            selectEpisode(episodeOptions.get(position));
-        });
-        card.addView(list, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
-                Math.round(screenH * 0.78f) - Math.round(80 * density)));
-
-        int currentIndex = 0;
-        for (int i = 0; i < episodeOptions.size(); i++) {
-            if (episodeOptions.get(i).number.equals(episodeNumber)) { currentIndex = i; break; }
-        }
-        final int scrollTo = currentIndex;
-        list.post(() -> list.setSelectionFromTop(scrollTo, Math.round(40 * density)));
-
-        dialog.setContentView(card);
-        dialog.setCanceledOnTouchOutside(true);
-        Window window = dialog.getWindow();
-        if (window != null) {
-            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            window.setLayout(Math.min(Math.round(560 * density), screenW - Math.round(32 * density)), WindowManager.LayoutParams.WRAP_CONTENT);
-            window.setGravity(Gravity.CENTER);
-            window.setDimAmount(0.45f);
-            // Keep the player immersive while the window is up.
-            window.setFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
-            window.getDecorView().setSystemUiVisibility(getWindow().getDecorView().getSystemUiVisibility());
-        }
-        panelOpen = true;
-        openPanel = dialog;
-        dialog.setOnDismissListener(d -> {
-            panelOpen = false;
-            if (openPanel == dialog) openPanel = null;
-            clearActiveAction();
-        });
-        dialog.show();
-        if (window != null) window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
     }
 
     // Reports the pick back to JS (which knows how to re-resolve a stream
@@ -2327,18 +1919,6 @@ public abstract class PlayerScreen extends AppCompatActivity {
         enterLoading(option.number, null);
         resolveNatively(option.number, currentMode, 0, false, true,
                 () -> ExoPlayerPlugin.notifyEpisodeSelected(title, previous, option.number));
-    }
-
-    static final class MenuRow {
-        final String label;
-        final boolean selected;
-        final Runnable onSelect;
-
-        MenuRow(String label, boolean selected, Runnable onSelect) {
-            this.label = label;
-            this.selected = selected;
-            this.onSelect = onSelect;
-        }
     }
 
     // Rebuilds the player against a different quality rendition, resuming at
@@ -2428,8 +2008,8 @@ public abstract class PlayerScreen extends AppCompatActivity {
             completeHandover(); // the backup is further along than a new attempt would be
             return;
         }
-        if (!findAnotherStream(() -> showPlaybackError("This stream did not start.\nTry again or pick another server."))) {
-            showPlaybackError("This stream did not start.\nTry again or pick another server.");
+        if (!findAnotherStream(() -> showPlaybackError())) {
+            showPlaybackError();
         }
     }
 
@@ -2452,19 +2032,14 @@ public abstract class PlayerScreen extends AppCompatActivity {
         }
     }
 
-    // Surfaces the real cause of a playback failure - an HTTP status code
+    // For the app's error reports, never for the screen. Surfaces the real cause of a playback failure - an HTTP status code
     // when the CDN itself rejected a request (blocked/expired link), or the
     // specific exception otherwise (e.g. an unrecognized container/codec) -
     // instead of one generic message that can't be told apart from any other
     // failure. Needed because this app has no real device to test against;
     // this is what turns the next report into an actual diagnosis.
     String describePlaybackError(androidx.media3.common.PlaybackException error) {
-        String errMessage = error != null ? error.getMessage() : "";
-        if (errMessage != null && (errMessage.contains("EXTM3U") || errMessage.contains("ParserException") || errMessage.contains("containsMalformed"))) {
-            return "Unable to parse media stream. Switching to backup server...";
-        }
-        StringBuilder sb = new StringBuilder("Couldn't play this stream.\n");
-        sb.append(error.getErrorCodeName());
+        StringBuilder sb = new StringBuilder(error.getErrorCodeName());
         Throwable cause = error.getCause();
         while (cause != null) {
             if (cause instanceof HttpDataSource.InvalidResponseCodeException) {
@@ -2485,23 +2060,19 @@ public abstract class PlayerScreen extends AppCompatActivity {
         return sb.toString();
     }
 
-    // A failed stream used to just hang on a black screen with an infinite
-    // buffering spinner - show what happened and let the user retry or back out.
-    void showPlaybackError(String message) {
+    /** The stream failed and nothing was left to try. */
+    void showPlaybackError() {
         cancelHandover();
         handler.removeCallbacksAndMessages(null);
-        textErrorMessage.setText(message);
-        btnRetry.setText("Retry");
-        btnRetry.setOnClickListener(v -> retryFresh(this::retryPlayback));
-        errorOverlay.setVisibility(View.VISIBLE);
-        setControlsVisible(true);
+        showProblem(offlinePlayback ? "This download can't be played." : "This video can't be played right now.",
+                () -> retryFresh(this::retryPlayback));
     }
 
     void retryPlayback() {
         awaitingStream = false;
         handler.removeCallbacks(loadingWatchdog);
         handler.removeCallbacks(autoRetryRunnable);
-        errorOverlay.setVisibility(View.GONE);
+        hideProblem();
         long resumeAt = lastKnownPositionMs;
         if (player != null) {
             resumeAt = Math.max(resumeAt, player.getCurrentPosition());
@@ -2576,20 +2147,46 @@ public abstract class PlayerScreen extends AppCompatActivity {
     }
 
     void togglePlayPause() {
+        if (player != null) setPlaying(!player.isPlaying());
+    }
+
+    void setPlaying(boolean on) {
         if (player == null) return;
-        if (player.isPlaying()) {
-            player.pause();
-        } else {
-            player.play();
-        }
+        if (on && player.getPlaybackState() == Player.STATE_ENDED) player.seekTo(0);
+        if (on) player.play(); else player.pause();
         showControls();
     }
+
+    // Where a run of quick seeks is heading. The first goes at once; the ones right after it (a held
+    // key, repeated double taps) are gathered into one, because every seek throws the buffer away.
+    long seekTargetMs = -1;
+    long lastSeekAt = 0;
+    static final long SEEK_GATHER_MS = 300;
+    final Runnable gatheredSeek = () -> {
+        if (player != null && seekTargetMs >= 0) player.seekTo(seekTargetMs);
+        seekTargetMs = -1;
+    };
 
     void seekBy(long deltaMs) {
         if (player == null) return;
         resumeGuardMs = -1;
-        long target = Math.max(0, Math.min(player.getCurrentPosition() + deltaMs, Math.max(player.getDuration(), 0)));
-        player.seekTo(target);
+        long duration = Math.max(player.getDuration(), 0);
+        long from = seekTargetMs >= 0 ? seekTargetMs : player.getCurrentPosition();
+        long target = Math.max(0, Math.min(from + deltaMs, duration));
+        long now = android.os.SystemClock.elapsedRealtime();
+        handler.removeCallbacks(gatheredSeek);
+        if (now - lastSeekAt > SEEK_GATHER_MS) {
+            seekTargetMs = -1;
+            player.seekTo(target);
+        } else {
+            seekTargetMs = target;
+            handler.postDelayed(gatheredSeek, SEEK_GATHER_MS);
+        }
+        lastSeekAt = now;
+        if (duration > 0) {
+            seekBar.setProgress((int) ((target * 1000) / duration));
+            textRemainingTime.setText(timeLabel(target, duration));
+        }
         showControls();
     }
 
@@ -2712,7 +2309,13 @@ public abstract class PlayerScreen extends AppCompatActivity {
                 updateKeepScreenOn();
                 updatePipParams();
                 btnPlayPause.setImageResource(isPlaying ? R.drawable.ic_pause : R.drawable.ic_play);
+                btnPlayPause.setContentDescription(isPlaying ? "Pause" : "Play");
                 if (isPlaying) scheduleAutoHide(); else handler.removeCallbacks(hideControlsRunnable);
+            }
+
+            @Override
+            public void onRenderedFirstFrame() {
+                hideLoadingLayer();
             }
 
             @Override
@@ -2731,13 +2334,14 @@ public abstract class PlayerScreen extends AppCompatActivity {
                         && android.os.SystemClock.elapsedRealtime() - swappedAt < SWAP_SETTLE_MS) {
                     handler.postDelayed(lateSpinner, SWAP_SETTLE_MS);
                 } else {
-                    bufferingSpinner.setVisibility(state == Player.STATE_BUFFERING ? View.VISIBLE : View.GONE);
+                    showSpinner(state == Player.STATE_BUFFERING);
                 }
                 updateKeepScreenOn();
                 if (state == Player.STATE_ENDED) {
-                    if (autoPlayNext && !postPlayDismissed && nextEpisodeNumber() != null) {
+                    if (autoPlayNext && !postPlayDismissed && !sleepTimer.stopsAtEnd() && nextEpisodeNumber() != null) {
                         triggerNextEpisode();
                     } else {
+                        if (sleepTimer.stopsAtEnd()) endSleepTimer("Sleep timer: stopped here");
                         showControls();
                     }
                 }
@@ -2748,6 +2352,9 @@ public abstract class PlayerScreen extends AppCompatActivity {
                     // It came back by itself: the backup is not needed.
                     if (handoverIsRescue && handover.active()) cancelHandover();
                     awaitingStream = false;
+                    updateControlParts();
+                    // The focus waited on Back while there was nothing else: OK now means pause.
+                    if (remote.inUse() && btnBack.isFocused()) btnPlayPause.requestFocus();
                     // Recovered - a later hiccup gets the full retry budget.
                     autoRetryCount = 0;
                     enforceResumePosition();
@@ -2818,7 +2425,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
                     long delayMs = 1000L << autoRetryCount;
                     autoRetryCount++;
                     Log.w(TAG, "Transient playback error, retry " + autoRetryCount + "/" + MAX_AUTO_RETRIES + " in " + delayMs + "ms");
-                    bufferingSpinner.setVisibility(View.VISIBLE);
+                    showSpinner(true);
                     handler.removeCallbacks(autoRetryRunnable);
                     handler.postDelayed(autoRetryRunnable, delayMs);
                     return;
@@ -2827,10 +2434,10 @@ public abstract class PlayerScreen extends AppCompatActivity {
                 // lookup of the episode (that's why closing and reopening it
                 // works) - do that once automatically, resuming here.
                 if ((failedUri != null || isStreamUnusable(error))
-                        && findAnotherStream(() -> showPlaybackError(describePlaybackError(error)))) {
+                        && findAnotherStream(() -> showPlaybackError())) {
                     return;
                 }
-                showPlaybackError(describePlaybackError(error));
+                showPlaybackError();
             }
         };
         player.addListener(playerEvents);
@@ -2843,6 +2450,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
         // A quality switch calls this again on the same activity - avoid
         // stacking a second concurrent progress-update loop on top of the
         // still-running one.
+        updateControlParts();
         handler.removeCallbacks(progressTicker);
         handler.post(progressTicker);
         if (ready == null) showControls();
@@ -3090,7 +2698,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
     }
 
     void updateProgress() {
-        if (player == null || userSeeking || awaitingStream) return;
+        if (player == null || userSeeking || awaitingStream || seekTargetMs >= 0) return;
         enforceResumePosition();
         long duration = Math.max(player.getDuration(), 0);
         long position = Math.max(player.getCurrentPosition(), 0);
@@ -3112,7 +2720,6 @@ public abstract class PlayerScreen extends AppCompatActivity {
             introAutoSkipped = true;
             player.seekTo(Math.max(0, introInterval.endMs));
             showGestureIndicator("Skipped intro");
-            handler.postDelayed(() -> gestureIndicator.setVisibility(View.GONE), 1200);
             shouldShowIntro = false;
         }
         // A recap ("previously on ...") gets the same button, relabelled.
@@ -3142,6 +2749,8 @@ public abstract class PlayerScreen extends AppCompatActivity {
         maybeReportProgress(position, duration);
         onProgressTick(duration, position);
         updatePostPlay(duration, position, shouldShowOutro);
+        updateControlParts(); // Skip and Next Episode take the volume slider's corner
+        focusPostPlay();
     }
 
     // Watch history lives in JS (Preferences storage) - the native player has
@@ -3186,12 +2795,13 @@ public abstract class PlayerScreen extends AppCompatActivity {
         btnNextEpisode.setVisibility(View.VISIBLE);
         btnWatchCredits.setVisibility(inOutro ? View.GONE : View.VISIBLE);
         // With "Autoplay Next Episode" off the button just waits to be tapped.
-        float progress = autoPlayNext
+        boolean goesOn = autoPlayNext && !sleepTimer.stopsAtEnd();
+        float progress = goesOn
                 ? Math.min(1f, (position - postPlayStartMs) / (float) NEXT_EPISODE_COUNTDOWN_MS)
                 : 0f;
         nextEpisodeFill.animate().cancel();
         nextEpisodeFill.animate().scaleX(progress).setDuration(450).start();
-        if (autoPlayNext && progress >= 1f) triggerNextEpisode();
+        if (goesOn && progress >= 1f) triggerNextEpisode();
     }
 
     void hidePostPlay() {
@@ -3251,9 +2861,23 @@ public abstract class PlayerScreen extends AppCompatActivity {
         return String.format(java.util.Locale.US, "%d:%02d", minutes, seconds);
     }
 
+    // The panel takes the controls' place; they are back, with a remote on the same button, once it closes.
+    private View panelOpenedFrom;
+
+    void onPanelOpened() {
+        panelOpenedFrom = focusedView();
+        handler.removeCallbacks(hideControlsRunnable);
+        if (!showsProblem()) setControlsVisible(false);
+    }
+
+    void onPanelClosed() {
+        if (isFinishing() || inPip()) return;
+        showControls();
+        if (remote.inUse() && panelOpenedFrom != null && panelOpenedFrom.isShown()) panelOpenedFrom.requestFocus();
+        panelOpenedFrom = null;
+    }
+
     void showControls() {
-        // Its decoder and first segments take a moment: ready before the seek bar is touched.
-        if (framePreviews() && sprites == null && player != null && player.getPlaybackState() == Player.STATE_READY && !inPip()) ensurePreviewPlayer();
         if (screenLocked) return;
         // Its decoder and first segments take a moment: ready before the seek bar is touched.
         if (framePreviews() && sprites == null && player != null
@@ -3264,7 +2888,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
 
     void scheduleAutoHide() {
         handler.removeCallbacks(hideControlsRunnable);
-        if (player != null && player.isPlaying()) {
+        if (player != null && player.isPlaying() && !showsProblem() && (menus == null || !menus.isOpen())) {
             handler.postDelayed(hideControlsRunnable, CONTROLS_HIDE_DELAY_MS);
         }
     }
@@ -3289,8 +2913,82 @@ public abstract class PlayerScreen extends AppCompatActivity {
                     .start();
         }
         postPlayContainer.animate().cancel();
-        postPlayContainer.animate().translationY(visible ? -dp(84) : 0f).setDuration(220).start();
+        postPlayContainer.animate().translationY(visible ? -controlsLift() : 0f).setDuration(220).start();
         liftSubtitles(visible);
+        if (visible) {
+            linkFocus();
+        } else if (remote.inUse() && !focusPostPlay()) {
+            findViewById(R.id.root_container).requestFocus();
+        }
+    }
+
+    /** How far Skip and Next Episode move up to clear the bar below. */
+    private int controlsLift() {
+        android.view.ViewGroup.MarginLayoutParams at = (android.view.ViewGroup.MarginLayoutParams) postPlayContainer.getLayoutParams();
+        return Math.max(0, barHeight() - at.bottomMargin + dp(8));
+    }
+
+    private int barHeight() {
+        return bottomBar.getHeight() > 0 ? bottomBar.getHeight() : dp(96) + bottomBar.getPaddingBottom();
+    }
+
+    // ---- Where a remote's focus goes ----------------------------------------------------------------
+
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        return remote.onKey(event) || super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        remote.onTouch();
+        return super.dispatchTouchEvent(event);
+    }
+
+    View focusedView() {
+        return findViewById(R.id.root_container).findFocus();
+    }
+
+    boolean isPostPlayButton(View view) {
+        return view == btnSkipIntro || view == btnSkipOutro || view == btnWatchCredits || view == btnNextEpisode;
+    }
+
+    /** Next Episode, or whichever Skip is up; null when none is. */
+    View firstPostPlayButton() {
+        if (postPlayContainer.getVisibility() != View.VISIBLE) return null;
+        for (View v : new View[]{btnNextEpisode, btnSkipIntro, btnSkipOutro, btnWatchCredits}) {
+            if (v.getVisibility() == View.VISIBLE) return v;
+        }
+        return null;
+    }
+
+    /** With the controls hidden, a Skip or Next Episode that shows up is one OK away. */
+    boolean focusPostPlay() {
+        linkFocus();
+        if (!remote.inUse() || controlsVisible() || screenLocked) return false;
+        View focused = focusedView();
+        if (focused != null && isPostPlayButton(focused) && focused.getVisibility() == View.VISIBLE) return true;
+        View first = firstPostPlayButton();
+        return first != null && first.requestFocus();
+    }
+
+    /** Up and down go through the screen's rows in order; left and right are found by Android. */
+    private void linkFocus() {
+        View post = firstPostPlayButton();
+        int above = post != null ? post.getId() : R.id.btn_play_pause;
+        int below = post != null ? post.getId() : R.id.seek_bar;
+        for (View v : new View[]{btnRewind, btnPlayPause, btnForward}) {
+            v.setNextFocusUpId(R.id.btn_back);
+            v.setNextFocusDownId(below);
+        }
+        for (View v : new View[]{btnSkipIntro, btnSkipOutro, btnWatchCredits, btnNextEpisode}) {
+            v.setNextFocusUpId(R.id.btn_play_pause);
+            v.setNextFocusDownId(R.id.seek_bar);
+        }
+        for (View v : new View[]{btnBack, btnSleep, btnAspectRatio, btnPip, btnLock}) v.setNextFocusDownId(R.id.btn_play_pause);
+        seekBar.setNextFocusUpId(above);
+        seekBar.setNextFocusDownId(btnEpisodes.getVisibility() == View.VISIBLE ? R.id.btn_episodes : R.id.btn_audio_subs);
+        for (int i = 0; i < actionRow.getChildCount(); i++) actionRow.getChildAt(i).setNextFocusUpId(R.id.seek_bar);
     }
 
     // While the controls show, subtitles sit above the seek bar and buttons instead of on top of them.
@@ -3302,7 +3000,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
     void liftSubtitles(boolean controlsShown) {
         // The subtitle area is shortened from the bottom rather than given a bottom margin: subtitle
         // files place most lines at an explicit "last line" position, which the margin does not move.
-        int bottom = controlsShown ? dp(104) : 0;
+        int bottom = controlsShown ? barHeight() : 0;
         SubtitleView view = playerView != null ? playerView.getSubtitleView() : null;
         if (view != null) view.setPadding(0, 0, 0, bottom);
         liftExtraSubtitles(bottom);
@@ -3358,16 +3056,16 @@ public abstract class PlayerScreen extends AppCompatActivity {
                     if (aspectRatioMode != 1) {
                         aspectRatioMode = 1;
                         applyAspectMode(true);
-                        if (btnAspectRatio != null) btnAspectRatio.setText(ASPECT_RATIO_LABELS[aspectRatioMode]);
-                        showGestureIndicator("Fit to Screen (Zoomed)");
+                        onAspectPicked(ASPECT_RATIO_KEYS[aspectRatioMode]);
+                        showGestureIndicator("Zoom");
                     }
                     return true;
                 } else if (factor < 0.95f) {
                     if (aspectRatioMode != 0) {
                         aspectRatioMode = 0;
                         applyAspectMode(true);
-                        if (btnAspectRatio != null) btnAspectRatio.setText(ASPECT_RATIO_LABELS[aspectRatioMode]);
-                        showGestureIndicator("Original Ratio (Fit)");
+                        onAspectPicked(ASPECT_RATIO_KEYS[aspectRatioMode]);
+                        showGestureIndicator("Fit");
                     }
                     return true;
                 }
@@ -3439,50 +3137,12 @@ public abstract class PlayerScreen extends AppCompatActivity {
         }
     };
 
-    void hideGestureIndicatorNow() {
-        if (gestureIndicator != null) gestureIndicator.setVisibility(View.GONE);
-    }
-
     void endGestureHold() {
         if (longPressSpeed) {
             longPressSpeed = false;
             if (player != null) player.setPlaybackSpeed(playbackSpeed);
-            handler.removeCallbacks(hideGestureRunnable);
             if (gestureIndicator != null) gestureIndicator.setVisibility(View.GONE);
         }
-    }
-
-    // Remote controls and keyboards (TV remote, Bluetooth remote, headset buttons): arrows seek,
-    // OK / space / media keys play and pause.
-    @Override
-    public boolean onKeyDown(int keyCode, android.view.KeyEvent event) {
-        if (player != null && !screenLocked && openPanel == null) {
-            switch (keyCode) {
-                case android.view.KeyEvent.KEYCODE_DPAD_LEFT:
-                case android.view.KeyEvent.KEYCODE_MEDIA_REWIND:
-                    seekBy(-SEEK_STEP_MS);
-                    return true;
-                case android.view.KeyEvent.KEYCODE_DPAD_RIGHT:
-                case android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
-                    seekBy(SEEK_STEP_MS);
-                    return true;
-                case android.view.KeyEvent.KEYCODE_DPAD_CENTER:
-                case android.view.KeyEvent.KEYCODE_ENTER:
-                case android.view.KeyEvent.KEYCODE_SPACE:
-                case android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
-                    togglePlayPause();
-                    return true;
-                case android.view.KeyEvent.KEYCODE_MEDIA_PLAY:
-                    player.setPlayWhenReady(true);
-                    return true;
-                case android.view.KeyEvent.KEYCODE_MEDIA_PAUSE:
-                    player.setPlayWhenReady(false);
-                    return true;
-                default:
-                    break;
-            }
-        }
-        return super.onKeyDown(keyCode, event);
     }
 
     void showGestureIndicator(String text) {
@@ -3625,29 +3285,14 @@ public abstract class PlayerScreen extends AppCompatActivity {
     void pickPictureOption(Runnable change) {
         change.run();
         if (!VideoEnhance.isEnabled(this)) {
-            VideoEnhance.setEnabled(this, true);
-            updateEnhanceButton();
-            // Show the switch flipping to On in the open menu.
-            final Runnable refresh = enhanceMenuRefresh;
-            if (refresh != null) handler.post(refresh);
+            VideoEnhance.setEnabled(this, true); // choosing one switches enhancement on
         }
         scheduleEnhanceRebuild();
     }
 
-    Runnable enhanceMenuRefresh;
-
     void setVideoEnhance(boolean on) {
         VideoEnhance.setEnabled(this, on);
-        updateEnhanceButton();
         scheduleEnhanceRebuild();
-    }
-
-    // The Enhance button says whether the picture is being processed.
-    void updateEnhanceButton() {
-        if (btnEnhance == null) return;
-        boolean on = VideoEnhance.isEnabled(this);
-        btnEnhance.setText(on ? "Enhance: On" : "Enhance: Off");
-        btnEnhance.setTextColor(on ? Color.WHITE : Color.parseColor("#A3A3A3"));
     }
 
     void postEnhanceRebuild() {
@@ -3695,193 +3340,10 @@ public abstract class PlayerScreen extends AppCompatActivity {
         if (syncSubtitleView != null) VideoEnhance.applySubtitleStyle(this, syncSubtitleView);
     }
 
-    View buildEnhanceTab(int tab) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, dp(4), dp(40), 0);
-        LinearLayout.LayoutParams weight = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
-        if (tab == 0) {
-            boolean enabled = VideoEnhance.isEnabled(this);
-            java.util.List<MenuRow> master = new java.util.ArrayList<>();
-            master.add(new MenuRow("Off (original)", !enabled, () -> setVideoEnhance(false)));
-            master.add(new MenuRow("On", enabled, () -> setVideoEnhance(true)));
-            row.addView(buildOptionColumn("Video enhance", master), weight);
-
-            int sharpen = VideoEnhance.getSharpen(this, animeTitle);
-            java.util.List<MenuRow> sharp = new java.util.ArrayList<>();
-            for (int mode : new int[]{VideoEnhance.SHARP_OFF, VideoEnhance.SHARP_LIGHT,
-                    VideoEnhance.SHARP_MEDIUM, VideoEnhance.SHARP_STRONG}) {
-                sharp.add(new MenuRow(VideoEnhance.sharpenLabel(mode), sharpen == mode,
-                        () -> pickPictureOption(() -> VideoEnhance.setSharpen(this, animeTitle, mode))));
-            }
-            row.addView(buildOptionColumn("Sharpening", sharp), weight);
-
-            boolean ambient = VideoEnhance.getAmbient(this, animeTitle);
-            java.util.List<MenuRow> fill = new java.util.ArrayList<>();
-            fill.add(new MenuRow("Black", !ambient,
-                    () -> pickPictureOption(() -> VideoEnhance.setAmbient(this, animeTitle, false))));
-            fill.add(new MenuRow("Glow", ambient,
-                    () -> pickPictureOption(() -> VideoEnhance.setAmbient(this, animeTitle, true))));
-            row.addView(buildOptionColumn("Side bars", fill), weight);
-
-            boolean vivid = VideoEnhance.getVivid(this, animeTitle);
-            java.util.List<MenuRow> colour = new java.util.ArrayList<>();
-            colour.add(new MenuRow("Natural", !vivid,
-                    () -> pickPictureOption(() -> VideoEnhance.setVivid(this, animeTitle, false))));
-            colour.add(new MenuRow("Vivid", vivid,
-                    () -> pickPictureOption(() -> VideoEnhance.setVivid(this, animeTitle, true))));
-            row.addView(buildOptionColumn("Colour", colour), weight);
-        } else if (tab == 1) {
-            int audio = VideoEnhance.getAudio(this, animeTitle);
-            String[] names = {"Normal", "Boost", "Night", "Dialogue"};
-            java.util.List<MenuRow> audioRows = new java.util.ArrayList<>();
-            for (int i = 0; i < names.length; i++) {
-                final int mode = i;
-                audioRows.add(new MenuRow(names[i], audio == mode, () -> {
-                    VideoEnhance.setAudio(this, animeTitle, mode);
-                    scheduleEnhanceRebuild();
-                }));
-            }
-            row.addView(buildOptionColumn("Audio", audioRows), weight);
-
-            boolean spatial = VideoEnhance.getSpatial(this, animeTitle);
-            java.util.List<MenuRow> spatialRows = new java.util.ArrayList<>();
-            spatialRows.add(new MenuRow("Off", !spatial, () -> {
-                VideoEnhance.setSpatial(this, animeTitle, false);
-                scheduleEnhanceRebuild();
-            }));
-            spatialRows.add(new MenuRow("Surround", spatial, () -> {
-                VideoEnhance.setSpatial(this, animeTitle, true);
-                scheduleEnhanceRebuild();
-            }));
-            row.addView(buildOptionColumn("Spatial", spatialRows), weight);
-
-            // Wireless audio usually lags the picture; the fix is remembered per output (earbuds, wired, speaker).
-            int offset = AudioSync.getOffsetMs(this);
-            java.util.List<MenuRow> syncRows = new java.util.ArrayList<>();
-            for (int step : AudioSync.STEPS_MS) {
-                String label = step == 0 ? "In sync" : (step > 0 ? "+" : "") + step + " ms";
-                syncRows.add(new MenuRow(label, offset == step, () -> {
-                    AudioSync.setOffsetMs(this, step);
-                    if (enhanceDelay != null) enhanceDelay.setOffsetMs(step);
-                }));
-            }
-            row.addView(buildOptionColumn("Sync (" + AudioSync.route(this) + ")", syncRows), weight);
-        } else if (tab == 2) {
-            String[] sizes = {"Small", "Medium", "Large"};
-            java.util.List<MenuRow> sizeRows = new java.util.ArrayList<>();
-            for (int i = 0; i < sizes.length; i++) {
-                final int v = i;
-                sizeRows.add(new MenuRow(sizes[i], VideoEnhance.getSubSize(this) == v, () -> {
-                    VideoEnhance.setSubSize(this, v);
-                    applySubtitleLook();
-                }));
-            }
-            row.addView(buildOptionColumn("Size", sizeRows), weight);
-
-            String[] styles = {"Outline", "Box", "Shadow"};
-            java.util.List<MenuRow> styleRows = new java.util.ArrayList<>();
-            for (int i = 0; i < styles.length; i++) {
-                final int v = i;
-                styleRows.add(new MenuRow(styles[i], VideoEnhance.getSubStyle(this) == v, () -> {
-                    VideoEnhance.setSubStyle(this, v);
-                    applySubtitleLook();
-                }));
-            }
-            row.addView(buildOptionColumn("Style", styleRows), weight);
-
-            String[] positions = {"Low", "Normal", "High"};
-            java.util.List<MenuRow> posRows = new java.util.ArrayList<>();
-            for (int i = 0; i < positions.length; i++) {
-                final int v = i;
-                posRows.add(new MenuRow(positions[i], VideoEnhance.getSubPos(this) == v, () -> {
-                    VideoEnhance.setSubPos(this, v);
-                    applySubtitleLook();
-                }));
-            }
-            row.addView(buildOptionColumn("Position", posRows), weight);
-
-            // Subtitle timing, remembered per show: positive values show the text later.
-            long[] shifts = {-1000, -500, -250, 0, 250, 500, 1000};
-            java.util.List<MenuRow> timing = new java.util.ArrayList<>();
-            for (long shift : shifts) {
-                String label = shift == 0 ? "In sync" : (shift > 0 ? "+" : "") + (shift / 1000f) + " s";
-                timing.add(new MenuRow(label, subtitleOffsetMs == shift, () -> {
-                    subtitleOffsetMs = shift;
-                    VideoEnhance.setSubOffset(this, animeTitle, shift);
-                    updateSubtitleSync();
-                }));
-            }
-            row.addView(buildOptionColumn("Timing", timing), weight);
-        } else {
-            boolean stats = VideoEnhance.getStats(this);
-            java.util.List<MenuRow> statRows = new java.util.ArrayList<>();
-            statRows.add(new MenuRow("Off", !stats, () -> {
-                VideoEnhance.setStats(this, false);
-                if (enhanceStats != null) enhanceStats.setEnabled(false);
-            }));
-            statRows.add(new MenuRow("On", stats, () -> {
-                VideoEnhance.setStats(this, true);
-                if (enhanceStats != null) enhanceStats.setEnabled(true);
-            }));
-            row.addView(buildOptionColumn("Stats overlay", statRows), weight);
-
-            TextView info = new TextView(this);
-            info.setText("Tip: long-press Enhance to switch video enhance on or off.\n\n"
-                    + VideoEnhance.diagnostics(this, drawnPicture(), animeTitle).replace(" ", "\n"));
-            info.setTextColor(Color.parseColor("#A3A3A3"));
-            info.setTextSize(12);
-            android.widget.ScrollView scroll = new android.widget.ScrollView(this);
-            scroll.addView(info);
-            row.addView(scroll, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 2f));
-        }
-        return row;
-    }
-
-    void showEnhanceMenu(View anchor) {
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout tabs = new LinearLayout(this);
-        tabs.setOrientation(LinearLayout.HORIZONTAL);
-        tabs.setPadding(0, dp(2), dp(48), dp(6));
-        final android.widget.FrameLayout body = new android.widget.FrameLayout(this);
-        final String[] names = {"Picture", "Sound", "Subtitles", "Info"};
-        final TextView[] tabViews = new TextView[names.length];
-        final Runnable[] show = new Runnable[1];
-        show[0] = () -> {
-            body.removeAllViews();
-            for (int i = 0; i < tabViews.length; i++) {
-                boolean active = i == enhanceTab;
-                tabViews[i].setTextColor(active ? Color.WHITE : Color.parseColor("#A3A3A3"));
-                tabViews[i].setTypeface(null, active ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
-            }
-            body.addView(buildEnhanceTab(enhanceTab), new android.widget.FrameLayout.LayoutParams(
-                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT, android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
-        };
-        for (int i = 0; i < names.length; i++) {
-            final int index = i;
-            TextView tab = new TextView(this);
-            tab.setText(names[i]);
-            tab.setTextSize(16);
-            tab.setPadding(0, dp(6), dp(22), dp(6));
-            tab.setOnClickListener(v -> {
-                enhanceTab = index;
-                show[0].run();
-            });
-            tabViews[i] = tab;
-            tabs.addView(tab);
-        }
-        root.addView(tabs);
-        root.addView(body, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        enhanceMenuRefresh = show[0];
-        show[0].run();
-        showPanel(root, false);
-    }
-
     void toggleAspectRatio() {
         aspectRatioMode = (aspectRatioMode + 1) % 3;
         applyAspectMode(true);
-        if (btnAspectRatio != null) btnAspectRatio.setText(ASPECT_RATIO_LABELS[aspectRatioMode]);
+        showGestureIndicator(ASPECT_RATIO_LABELS[aspectRatioMode]);
         onAspectPicked(ASPECT_RATIO_KEYS[aspectRatioMode]);
     }
 
@@ -3967,6 +3429,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
             handler.removeCallbacks(hideControlsRunnable);
             controlsRoot.setVisibility(View.INVISIBLE);
             chromeVisible = false;
+            menus.close();
             postPlayContainer.setVisibility(View.GONE);
             unlockContainer.setVisibility(View.GONE);
             // Entering PiP can be reported twice: never register a second receiver.
@@ -4056,8 +3519,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
         unregisterEnhanceThermalGuard();
         if (enhanceAudio != null) enhanceAudio.release();
         enhanceAudio = null;
-        if (openPanel != null && openPanel.isShowing()) openPanel.dismiss();
-        openPanel = null;
+        menus.close();
         thumbLoader.shutdownNow();
         if (pipReceiver != null) {
             try { unregisterReceiver(pipReceiver); } catch (IllegalArgumentException ignored) { }
@@ -4081,7 +3543,6 @@ public abstract class PlayerScreen extends AppCompatActivity {
             player = null;
         }
     }
-
     // ---- What each app adds (see ExoPlayerActivity) ---------------------------------------------
 
     abstract String appName();
@@ -4089,8 +3550,16 @@ public abstract class PlayerScreen extends AppCompatActivity {
     /** Drawn pictures (anime) rather than filmed ones: picks the filters VideoEnhance uses. */
     abstract boolean drawnPicture();
 
-    /** The audio choices for the "Audio & Subtitles" panel. `close` closes that panel. */
-    abstract java.util.List<MenuRow> audioChoices(Runnable close);
+    /** The audio choices of the "Audio & subtitles" panel. */
+    abstract java.util.List<OptionSheet.Row> audioChoices();
+
+    /** Whether the viewer can pick another server, and the rows for that. */
+    boolean hasServerChoices() { return false; }
+
+    void fillServers(java.util.List<OptionSheet.Row> rows) { }
+
+    /** "Try another server", from the message that this one does not work. */
+    abstract void tryAnotherServer();
 
     /** Referer for a stream that came without one. */
     String defaultReferer() { return null; }

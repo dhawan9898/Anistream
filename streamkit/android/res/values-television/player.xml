@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="player_edge">48dp</dimen>
+    <dimen name="player_edge_vertical">24dp</dimen>
+    <dimen name="player_sheet_width">420dp</dimen>
+</resources>

@@ -22,6 +22,8 @@ interface HistoryScreenProps {
   // True while this tab is the visible one (tabs stay mounted when hidden).
   active: boolean;
   // Plays that episode, continuing from where it was left.
+  // Goes up each time the app sends the viewer to the Downloads list.
+  downloadsAsked?: number;
   onPlayHistoryItem: (history: WatchHistoryItem) => void;
   onSelectAnime: (anime: AnimeItem, rect?: DOMRect) => void;
   // Plays a downloaded episode (offline).
@@ -32,6 +34,7 @@ interface HistoryScreenProps {
 
 export const HistoryScreen: React.FC<HistoryScreenProps> = ({
   active,
+  downloadsAsked = 0,
   onPlayHistoryItem,
   onSelectAnime,
   onPlayDownload,
@@ -40,6 +43,11 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
   const downloads = useDownloads();
   const downloadedCount = downloads.filter(d => d.state === 'completed').length;
   const [activeTab, setActiveTab] = useState<'history' | 'bookmarks' | 'downloads'>('history');
+  const [downloadsSeen, setDownloadsSeen] = useState(0);
+  if (downloadsAsked !== downloadsSeen) {
+    setDownloadsSeen(downloadsAsked);
+    setActiveTab('downloads');
+  }
   const [historyList, setHistoryList] = useState<WatchHistoryItem[]>([]);
   const [bookmarkedAnime, setBookmarkedAnime] = useState<AnimeItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
