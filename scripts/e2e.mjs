@@ -84,7 +84,7 @@ await page.route('https://graphql.anilist.co/**', route => {
   const media = { id: 20, format: 'TV', title: { english: 'Naruto' }, coverImage: { large: 'x' }, genres: [], externalLinks: [
     { site: 'Crunchyroll', url: 'https://www.crunchyroll.com/x', type: 'STREAMING' },
     { site: 'YouTube', url: 'https://www.youtube.com/playlist?list=PLaaaaaaaaaaaaaaaa', type: 'STREAMING', notes: 'Muse Asia' }] };
-  const data = query.includes('$search') ? { Page: { media: [media] } } : query.includes('externalLinks') ? { Media: media } : {};
+  const data = query.includes('$search') || query.includes('licensedBy') ? { Page: { media: [media] } } : query.includes('externalLinks') ? { Media: media } : {};
   return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }, body: JSON.stringify({ data }) });
 });
 await page.route(/www\.youtube\.com\/embed\//, r => r.fulfill({ status: 200, contentType: 'text/html', body: '<body style="background:#222">YouTube player</body>' }));
@@ -109,6 +109,14 @@ await step('first launch: skip the genre picker, Home lists the site titles', as
   await page.getByRole('button', { name: 'Skip' }).click({ timeout: 10000 });
   await page.getByText('Naruto', { exact: true }).first().waitFor({ timeout: 15000 });
   await page.screenshot({ path: 'e2e-shots/home.png' });
+});
+
+await step('Home lists series that are free on YouTube', async () => {
+  const row = page.locator('.rail-section', { has: page.getByRole('heading', { name: 'Free on YouTube' }) });
+  await row.getByRole('button', { name: /Naruto/ }).first().waitFor({ timeout: 10000 });
+  await row.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: 'e2e-shots/youtube-home.png' });
 });
 
 await step('Search finds a title and shows nothing for a miss', async () => {

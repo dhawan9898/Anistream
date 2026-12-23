@@ -16,7 +16,7 @@ import { AccountAvatarButton } from '../components/AccountAvatarButton.tsx';
 import { ErrorState } from 'streamkit/ui/ErrorState.tsx';
 import { hapticLight, hapticMedium } from '../services/hapticsService';
 import { getEpisodes } from '../providers/aniCliCore';
-import { getUpcomingAnime, type UpcomingAnime } from '../providers/catalogService';
+import { getUpcomingAnime, getYouTubeSeries, type UpcomingAnime } from '../providers/catalogService';
 import { checkNewEpisodes, type EpisodeWatermark } from '../services/forYou';
 import { openPreview } from '../services/previewService';
 
@@ -276,6 +276,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [historyKey, paused, refreshKey]);
 
+  // Series their licensor streams free on YouTube. The title page plays them ("Watch officially").
+  const [onYouTube, setOnYouTube] = useState<AnimeItem[]>([]);
+  useEffect(() => {
+    if (paused) return;
+    let cancelled = false;
+    getYouTubeSeries().then(list => { if (!cancelled) setOnYouTube(list); }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [paused, refreshKey]);
+
   // Coming Soon: the most anticipated unaired titles, in the viewer's favourite genre when known.
   const [upcoming, setUpcoming] = useState<UpcomingAnime[]>([]);
   const upcomingGenre = forYou.topGenres[0];
@@ -383,6 +392,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           onSelectAnime={onSelectAnime}
           badgeOf={a => { const n = newEpisodes.find(x => x.anime.id === a.id)?.count ?? 0; return n > 0 ? `${n} new` : undefined; }}
         />
+      )}
+
+      {onYouTube.length > 0 && (
+        <PersonalRail title="Free on YouTube" items={onYouTube.filter(a => !getDismissed(NOT_INTERESTED_KEY).has(a.id))} onSelectAnime={onSelectAnime} />
       )}
 
       {shownForYou.because && (

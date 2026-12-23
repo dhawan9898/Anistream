@@ -127,6 +127,8 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
         console.warn('[AnimeDetailScreen] resolve failed:', err);
         setResolveError(`"${anime.title}" isn't available to stream right now.`);
         setLoading(false);
+        // Its official links still work: they come from AniList, not from the site.
+        getAnimeDetails(anime).then(d => { if (!cancelled) setDetails(d); }).catch(() => undefined);
       });
     return () => { cancelled = true; };
   }, [anime, resolved]);
@@ -429,17 +431,6 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
           </>
         )}
 
-        {/* Synopsis */}
-        {description && (
-          <p onClick={() => { hapticLight(); setExpanded(e => !e); }} className={`detail-about${expanded ? ' open' : ''}`}>
-            {description}
-          </p>
-        )}
-        {genres.length > 0 && (
-          <p className="detail-genres">{genres.join(', ')}
-          </p>
-        )}
-
         {!!details?.official?.length && (
           // Licensed services. YouTube plays here, in its own player; the others open their app or site.
           <section className="detail-official" aria-label="Watch officially">
@@ -462,6 +453,16 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
           </section>
         )}
 
+        {/* Synopsis */}
+        {description && (
+          <p onClick={() => { hapticLight(); setExpanded(e => !e); }} className={`detail-about${expanded ? ' open' : ''}`}>
+            {description}
+          </p>
+        )}
+        {genres.length > 0 && (
+          <p className="detail-genres">{genres.join(', ')}
+          </p>
+        )}
 
         <div className="seg-track">
           {tabs.map(t => {
