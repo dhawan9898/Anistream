@@ -140,10 +140,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   };
 
   const onTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    pullStart.current = e.currentTarget.scrollTop <= 0 && !refreshing ? e.touches[0].clientY : null;
+    // Two fingers, or a zoomed-in screen being moved around, are not a pull.
+    const zooming = e.touches.length > 1 || (window.visualViewport?.scale ?? 1) > 1.01;
+    pullStart.current = !zooming && e.currentTarget.scrollTop <= 0 && !refreshing ? e.touches[0].clientY : null;
   };
   const onTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
     if (pullStart.current === null) return;
+    if (e.touches.length > 1) { pullStart.current = null; setPull(0); return; }
     const dy = e.touches[0].clientY - pullStart.current;
     if (dy <= 0 || e.currentTarget.scrollTop > 0) { if (pull) setPull(0); return; }
     setPull(Math.min(dy * 0.5, 96));
