@@ -8,6 +8,7 @@ import { getEpisodes, type AnimeItem, type EpisodeItem } from '../providers/aniC
 import {
   toggleBookmark,
   getBookmarks,
+  isSameTitle,
   getUserPreferences,
   getTitlePreferredMode,
   getWatchHistory,
@@ -141,7 +142,7 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
     // library changes instead of showing what was stored when it opened.
     const loadLibrary = () => {
       getBookmarks().then(bookmarks => {
-        if (!cancelled) setIsBookmarked(bookmarks.some(b => b.id === resolved.id));
+        if (!cancelled) setIsBookmarked(bookmarks.some(b => isSameTitle(b, [resolved, anime])));
       });
       getWatchHistory().then(list => {
         if (!cancelled) setHistory(list.find(h => h.animeId === resolved.id) || null);
@@ -169,7 +170,7 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
       cancelled = true;
       unsubscribe();
     };
-  }, [resolved]);
+  }, [resolved, anime]);
 
   useEffect(() => {
     if (!resolved) return;
@@ -216,7 +217,7 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
 
   const handleBookmarkToggle = async () => {
     if (!resolved) return;
-    const nowSaved = await toggleBookmark(resolved);
+    const nowSaved = await toggleBookmark(resolved, anime);
     setIsBookmarked(nowSaved);
     if (nowSaved) {
       hapticSuccess();
