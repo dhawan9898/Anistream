@@ -8,6 +8,9 @@
 //   session sends at most MAX_PER_SESSION reports;
 // - reports wait in storage while offline and go out on the next start;
 // - URLs lose their query string (API keys, tokens) and messages are capped in length;
+// - they say what failed, not who was watching what: no account, no titles, and links are cut down to
+//   the site and the kind of page (anonymous());
+// - the viewer can turn them off in Settings, which also discards the ones that wait;
 // - it is a no-op until configureErrorReporter() is called with a project, so tests and unconfigured
 //   builds send nothing.
 //
@@ -23,8 +26,6 @@ export interface ErrorReporterConfig {
   version: string;
   /** Short description of the device and platform. */
   device: string;
-  /** The signed-in user's token, so reports carry their account; null when signed out. */
-  accessToken?: () => string | null;
   fetchImpl?: typeof fetch;
   storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 }
@@ -63,6 +64,23 @@ export function scrubUrls(text: string): string {
   return text.replace(/(https?:\/\/[^\s?#"'<>]+)[?#][^\s"'<>]*/gi, '$1');
 }
 
+// What names the title in the details callers pass along.
+const IDENTIFYING = /^(title|id|animeId|season|episode|episodeId|showId|name|query)$/i;
+
+/**
+ * A text without what was being watched: links and "site/path" keep the site and the plain words of
+ * the path ("/3/tv/#/season/#"), and the titles in question are blanked.
+ */
+export function anonymous(text: string, titles: string[] = []): string {
+  let out = scrubUrls(text).replace(/((?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?)((?:\/[^\s"'<>()|,]*)+)/gi, (whole: string, site: string, path: string, offset: number, all: string) => (
+    // The app's own files, in a stack trace, stay readable.
+    /\.(js|ts|tsx|java|kt)(:\d+)*$/.test(path) || /[\w$]/.test(all[offset - 1] ?? '') ? whole
+      : site + path.split('/').map((part, i) => (!part || /^[a-z]{1,12}$/i.test(part) || (i === 1 && /^v?\d$/i.test(part)) ? part : '#')).join('/')
+  ));
+  for (const title of titles) if (title.length > 2) out = out.split(title).join('[title]');
+  return out;
+}
+
 function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
@@ -86,16 +104,17 @@ function describe(error: unknown): { message: string; stack?: string } {
   try { return { message: JSON.stringify(error) ?? String(error) }; } catch { return { message: String(error) }; }
 }
 
-function sanitize(value: unknown, depth = 0): unknown {
+function sanitize(value: unknown, titles: string[], depth = 0): unknown {
   if (value == null || typeof value === 'number' || typeof value === 'boolean') return value;
-  if (typeof value === 'string') return clip(scrubUrls(value), 500);
+  if (typeof value === 'string') return clip(anonymous(value, titles), 500);
   if (depth > 3) return '…';
-  if (Array.isArray(value)) return value.slice(0, 30).map(v => sanitize(v, depth + 1));
-  if (value instanceof Error) return describe(value).message;
+  if (Array.isArray(value)) return value.slice(0, 30).map(v => sanitize(v, titles, depth + 1));
+  if (value instanceof Error) return anonymous(describe(value).message, titles);
   if (typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, 40)) {
-      out[k] = /token|password|secret|authorization|apikey|cookie/i.test(k) ? '[removed]' : sanitize(v, depth + 1);
+      if (IDENTIFYING.test(k)) continue;
+      out[k] = /token|password|secret|authorization|apikey|cookie/i.test(k) ? '[removed]' : sanitize(v, titles, depth + 1);
     }
     return out;
   }
@@ -114,24 +133,38 @@ function scheduleFlush(delay = FLUSH_DELAY_MS): void {
   flushTimer = setTimeout(() => { flushTimer = null; void flush(); }, delay);
 }
 
+const OFF_KEY = 'streamkit:error-reports-off';
+
+/** Settings: whether problems are reported. On unless the viewer turned it off. */
+export function errorReportsOn(): boolean {
+  try { return (config?.storage ?? localStorage).getItem(OFF_KEY) !== '1'; } catch { return true; }
+}
+
+export function setErrorReportsOn(on: boolean): void {
+  try {
+    const s = config?.storage ?? localStorage;
+    if (on) s.removeItem(OFF_KEY); else s.setItem(OFF_KEY, '1');
+  } catch { /* storage unavailable */ }
+  if (!on) { queue = []; persist(); }
+}
+
 /** Sends what is queued. Called on a timer and when the app goes to the background. */
 export async function flush(keepalive = false): Promise<void> {
   const c = config;
-  if (!c || flushing || queue.length === 0) return;
+  if (!c || flushing || queue.length === 0 || !errorReportsOn()) return;
   const base = (c.url ?? '').replace(/\/+$/, '');
   if (!/^https:\/\//.test(base) || (c.anonKey ?? '').length < 20) return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   flushing = true;
   const batch = queue.slice(0, 25);
   try {
-    const token = (() => { try { return c.accessToken?.() ?? null; } catch { return null; } })();
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), SEND_TIMEOUT_MS);
     const res = await (c.fetchImpl ?? fetch)(`${base}/rest/v1/app_errors`, {
       method: 'POST',
       headers: {
         apikey: c.anonKey!,
-        Authorization: `Bearer ${token ?? c.anonKey}`,
+        Authorization: `Bearer ${c.anonKey}`,
         'Content-Type': 'application/json',
         Prefer: 'return=minimal'
       },
@@ -139,7 +172,7 @@ export async function flush(keepalive = false): Promise<void> {
       signal: ctl.signal,
       keepalive
     }).finally(() => clearTimeout(timer));
-    // Sent, or refused for good (a 4xx other than an expired token): either way they leave the queue,
+    // Sent, or refused for good (a 4xx other than 401): either way they leave the queue,
     // so one bad report cannot block the rest forever.
     if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 401)) {
       queue = queue.slice(batch.length);
@@ -154,16 +187,18 @@ export async function flush(keepalive = false): Promise<void> {
 }
 
 /**
- * Records a failure. `context` says what was being done (title, provider, URL...); it is cleaned of
- * query strings and secrets before it leaves the device. Never throws.
+ * Records a failure. `context` says what was being done (provider, URL...); titles, query strings and
+ * secrets are taken out before it leaves the device. Never throws.
  */
 export function reportError(kind: ErrorKind, error: unknown, context?: Record<string, unknown>): void {
   try {
     const { message: raw, stack } = describe(error);
     const message = clip(scrubUrls(raw || 'Unknown error'), 2000);
     rememberProblem(kind, message);
-    if (!config) return;
-    const fingerprint = fingerprintOf(kind, message, stack);
+    if (!config || !errorReportsOn()) return;
+    const titles = [context?.title, context?.name].filter((t): t is string => typeof t === 'string');
+    const sent = anonymous(message, titles);
+    const fingerprint = fingerprintOf(kind, sent, stack);
     const earlier = seen.get(fingerprint);
     if (earlier) {
       // Already reported this session: count it. Still queued -> the count goes with it.
@@ -180,9 +215,9 @@ export function reportError(kind: ErrorKind, error: unknown, context?: Record<st
       device: clip(config.device, 200),
       session_id: sessionId,
       kind,
-      message,
-      stack: stack ? clip(scrubUrls(stack), 20000) : undefined,
-      context: context ? (sanitize(context) as Record<string, unknown>) : undefined,
+      message: sent,
+      stack: stack ? clip(anonymous(stack, titles), 20000) : undefined,
+      context: context ? (sanitize(context, titles) as Record<string, unknown>) : undefined,
       fingerprint,
       occurrences: 1
     };
@@ -235,7 +270,15 @@ export function configureErrorReporter(next: ErrorReporterConfig): void {
   try {
     const s = next.storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
     const saved = JSON.parse(s?.getItem(QUEUE_KEY()) || '[]') as Report[];
-    if (Array.isArray(saved)) queue = [...saved.filter(r => r && typeof r.message === 'string'), ...queue].slice(-MAX_QUEUED);
+    // Reports an earlier app version left behind are cleaned like new ones.
+    if (Array.isArray(saved)) {
+      const kept = saved.filter(r => r && typeof r.message === 'string').map(r => {
+        const titles = typeof r.context?.title === 'string' ? [r.context.title] : [];
+        return { ...r, message: anonymous(r.message, titles), stack: r.stack && anonymous(r.stack, titles), context: r.context && (sanitize(r.context, titles) as Record<string, unknown>) };
+      });
+      queue = [...kept, ...queue].slice(-MAX_QUEUED);
+    }
+    if (!errorReportsOn()) { queue = []; persist(); }
   } catch { /* nothing saved */ }
   if (queue.length) scheduleFlush(3_000);
 }

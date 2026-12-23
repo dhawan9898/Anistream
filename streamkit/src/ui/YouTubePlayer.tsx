@@ -8,6 +8,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ExternalLink, X } from 'lucide-react';
+import { holdUpdateInstall } from '../core/appUpdate.ts';
 import { useBackHandler } from '../core/backStack.ts';
 import { canTurnScreen, enterFullScreen, exitFullScreen, onLeavingScreen } from '../core/fullScreen.ts';
 import { prefersReducedMotion } from '../core/motion.ts';
@@ -87,6 +88,8 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({ source, title, sub
   const [opened] = useState(() => ({ source, start, src: youTubeEmbedUrl(source, window.location.origin, start?.seconds) }));
   const latest = useRef({ onPosition, onClose });
   useEffect(() => { latest.current = { onPosition, onClose }; });
+  // A downloaded app update waits for the film to close.
+  useEffect(() => holdUpdateInstall(), []);
 
   const close = useCallback(() => {
     pause.current();

@@ -30,34 +30,15 @@ final class AniSkipClient {
     private static final ExecutorService executor = Executors.newSingleThreadExecutor();
 
     // Title -> MAL id (or null if not found), so a multi-episode binge only
-    // pays for the MAL lookup once.
+    // pays for the MAL lookup once. Used on the executor's thread only.
     private static final Map<String, Integer> malIdCache = new HashMap<>();
 
-    static final class SkipInterval {
-        final long startMs;
-        final long endMs;
-
-        SkipInterval(long startMs, long endMs) {
-            this.startMs = startMs;
-            this.endMs = endMs;
-        }
-    }
-
     interface Callback {
-        void onResult(SkipInterval opening, SkipInterval ending);
-    }
-
-    interface Callback3 {
+        /** Any of the three is null when AniSkip has no timestamps for it. */
         void onResult(SkipInterval opening, SkipInterval ending, SkipInterval recap);
-    }
 
-    // Same lookup, also reporting the episode's recap ("previously on ...") when AniSkip has one.
-    static void fetchSkipIntervals3(String title, String episodeNumber, long episodeLengthSeconds,
-                                     Handler mainHandler, Callback3 callback) {
-        executor.execute(() -> {
-            SkipInterval[] result = fetchSkipIntervalsSync(title, episodeNumber, episodeLengthSeconds);
-            mainHandler.post(() -> callback.onResult(result[0], result[1], result[2]));
-        });
+        /** The lookup itself failed (busy service, no connection): worth asking again later. */
+        void onFailed();
     }
 
     // Runs the whole lookup on a background thread and delivers the result
@@ -65,12 +46,17 @@ final class AniSkipClient {
     static void fetchSkipIntervals(String title, String episodeNumber, long episodeLengthSeconds,
                                     Handler mainHandler, Callback callback) {
         executor.execute(() -> {
-            SkipInterval[] result = fetchSkipIntervalsSync(title, episodeNumber, episodeLengthSeconds);
-            mainHandler.post(() -> callback.onResult(result[0], result[1]));
+            try {
+                SkipInterval[] result = fetchSkipIntervalsSync(title, episodeNumber, episodeLengthSeconds);
+                mainHandler.post(() -> callback.onResult(result[0], result[1], result[2]));
+            } catch (Exception e) {
+                Log.w(TAG, "Skip-time lookup failed", e);
+                mainHandler.post(callback::onFailed);
+            }
         });
     }
 
-    private static SkipInterval[] fetchSkipIntervalsSync(String title, String episodeNumber, long episodeLengthSeconds) {
+    private static SkipInterval[] fetchSkipIntervalsSync(String title, String episodeNumber, long episodeLengthSeconds) throws Exception {
         SkipInterval[] none = new SkipInterval[]{null, null, null};
         int epNum;
         try {
@@ -83,36 +69,27 @@ final class AniSkipClient {
         Integer malId = resolveMalId(title);
         if (malId == null) return none;
 
-        try {
-            String url = "https://api.aniskip.com/v2/skip-times/" + malId + "/" + epNum
-                    + "?types[]=op&types[]=ed&types[]=recap&episodeLength=" + episodeLengthSeconds;
-            JSONObject data = fetchJson(url);
-            return new SkipInterval[]{extractInterval(data, "op"), extractInterval(data, "ed"), extractInterval(data, "recap")};
-        } catch (Exception e) {
-            Log.w(TAG, "Skip-time lookup failed", e);
-            return none;
-        }
+        String url = "https://api.aniskip.com/v2/skip-times/" + malId + "/" + epNum
+                + "?types[]=op&types[]=ed&types[]=recap&episodeLength=" + episodeLengthSeconds;
+        JSONObject data = fetchJson(url); // null: AniSkip has nothing for this episode
+        return new SkipInterval[]{extractInterval(data, "op"), extractInterval(data, "ed"), extractInterval(data, "recap")};
     }
 
-    private static Integer resolveMalId(String title) {
+    // Null when MyAnimeList has no such title; that answer is remembered. A failed lookup throws and
+    // is not: remembering it turned Skip Intro off for the show until the app was restarted.
+    private static Integer resolveMalId(String title) throws Exception {
         String cacheKey = title.trim().toLowerCase(Locale.US);
         if (malIdCache.containsKey(cacheKey)) return malIdCache.get(cacheKey);
-        try {
-            String url = "https://api.jikan.moe/v4/anime?q=" + URLEncoder.encode(title, "UTF-8") + "&limit=1";
-            JSONObject data = fetchJson(url);
-            JSONArray results = data.optJSONArray("data");
-            Integer malId = null;
-            if (results != null && results.length() > 0) {
-                int id = results.getJSONObject(0).optInt("mal_id", -1);
-                if (id > 0) malId = id;
-            }
-            malIdCache.put(cacheKey, malId);
-            return malId;
-        } catch (Exception e) {
-            Log.w(TAG, "MAL id lookup failed", e);
-            malIdCache.put(cacheKey, null);
-            return null;
+        JSONObject data = fetchJson("https://api.jikan.moe/v4/anime?q=" + URLEncoder.encode(title, "UTF-8") + "&limit=1");
+        JSONArray results = data != null ? data.optJSONArray("data") : null;
+        if (results == null) throw new Exception("MAL id lookup returned no list");
+        Integer malId = null;
+        if (results.length() > 0) {
+            int id = results.getJSONObject(0).optInt("mal_id", -1);
+            if (id > 0) malId = id;
         }
+        malIdCache.put(cacheKey, malId);
+        return malId;
     }
 
     private static SkipInterval extractInterval(JSONObject data, String skipType) {
@@ -132,6 +109,7 @@ final class AniSkipClient {
         return null;
     }
 
+    /** The JSON at this address; null for a 404 ("nothing here"). Any other failure throws. */
     private static JSONObject fetchJson(String urlString) throws Exception {
         URL url = new URL(urlString);
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
@@ -141,6 +119,7 @@ final class AniSkipClient {
             connection.setReadTimeout(TIMEOUT_MS);
             connection.setRequestProperty("Accept", "application/json");
             int status = connection.getResponseCode();
+            if (status == 404) return null;
             if (status != 200) throw new Exception("HTTP " + status + " from " + urlString);
             StringBuilder sb = new StringBuilder();
             try (BufferedReader reader = new BufferedReader(

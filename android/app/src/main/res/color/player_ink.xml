@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Icons and labels of the player's buttons: dark on the white fill of the focused one. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:color="#0B0B0D" android:state_focused="true" />
+    <item android:color="#FFFFFF" />
+</selector>

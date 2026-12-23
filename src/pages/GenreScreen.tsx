@@ -5,6 +5,7 @@ import { ArrowLeft, ChevronDown, Loader2 } from 'lucide-react';
 import type { AnimeItem } from '../providers/aniCliCore';
 import { getAnimeByGenre, type Genre } from '../providers/catalogService';
 import { PosterCard } from '../components/PosterCard';
+import { ErrorState } from 'streamkit/ui/ErrorState.tsx';
 import { GenrePicker } from '../components/GenrePicker';
 import { hapticLight } from '../services/hapticsService';
 
@@ -23,6 +24,8 @@ export const GenreScreen: React.FC<GenreScreenProps> = ({ genre, onBack, onSelec
   // listings, which page by number).
   const nextPathRef = useRef<string | undefined>(undefined);
   const [loading, setLoading] = useState(false);
+  // The last page didn't load: the list stays, with a button to try that page again.
+  const [failed, setFailed] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const loadingRef = useRef(false);
 
@@ -30,9 +33,12 @@ export const GenreScreen: React.FC<GenreScreenProps> = ({ genre, onBack, onSelec
     if (loadingRef.current || !hasMore) return;
     loadingRef.current = true;
     setLoading(true);
+    setFailed(false);
     const next = page + 1;
     try {
       const result = await getAnimeByGenre(genre, next, nextPathRef.current);
+      // No first page at all is a failure too (the lookup answers empty rather than throwing).
+      if (next === 1 && result.items.length === 0) { setFailed(true); return; }
       nextPathRef.current = result.nextPath;
       setItems(prev => {
         const seen = new Set(prev.map(i => i.id));
@@ -41,9 +47,8 @@ export const GenreScreen: React.FC<GenreScreenProps> = ({ genre, onBack, onSelec
       setPage(next);
       setHasMore(result.hasMore && result.items.length > 0);
     } catch (err) {
-      // Stop paging instead of leaving the loading flag stuck forever.
       console.warn('[GenreScreen] page load failed:', err);
-      setHasMore(false);
+      setFailed(true);
     } finally {
       setLoading(false);
       loadingRef.current = false;
@@ -59,7 +64,8 @@ export const GenreScreen: React.FC<GenreScreenProps> = ({ genre, onBack, onSelec
 
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 600) loadNext();
+    // After a failure only the button asks again, or every scroll would repeat the request.
+    if (!failed && el.scrollHeight - el.scrollTop - el.clientHeight < 600) loadNext();
   };
 
   return (
@@ -96,9 +102,16 @@ export const GenreScreen: React.FC<GenreScreenProps> = ({ genre, onBack, onSelec
           <Loader2 size={22} className="animate-spin" />
         </div>
       )}
-      {!loading && items.length === 0 && (
+      {!loading && failed && (
+        <ErrorState
+          compact={items.length > 0}
+          message={`Couldn't load ${items.length > 0 ? 'more' : genre.name} titles. Check your connection.`}
+          onRetry={() => loadNext()}
+        />
+      )}
+      {!loading && !failed && items.length === 0 && (
         <p style={{ textAlign: 'center', padding: '40px 20px', color: 'var(--text-secondary)', fontSize: '14px' }}>
-          Couldn't load {genre.name} titles right now. Check your connection and try again.
+          No {genre.name} titles found.
         </p>
       )}
 

@@ -82,6 +82,8 @@ export interface PlayEpisodeOption {
   title?: string;
   synopsis?: string;
   thumbnail?: string;
+  // The audio it is downloaded in: 'sub', 'dub' or 'sub,dub'. The player then asks the app for it.
+  saved?: string;
 }
 
 export type PlayOptions = Parameters<ExoPlayerPluginInterface['play']>[0];
@@ -90,6 +92,8 @@ export interface ExoPlayerPluginInterface {
   play(options: {
     url: string;
     title?: string;
+    // A wide picture of the title, shown until the video starts.
+    art?: string;
     episode?: string;
     referer?: string;
     mode?: 'sub' | 'dub';
@@ -123,7 +127,8 @@ export interface ExoPlayerPluginInterface {
   // Opens the player immediately in its loading state (title + spinner)
   // while the stream is being resolved; play() then hands it the stream.
   // If the player is already open it just shows its spinner again.
-  open(options: { title?: string; episode?: string; mode?: 'sub' | 'dub' }): Promise<void>;
+  // `art`: a wide picture of the title, shown until the video starts.
+  open(options: { title?: string; episode?: string; mode?: 'sub' | 'dub'; art?: string }): Promise<void>;
 
   // Shows a playback error inside the open player (stream resolution failed).
   fail(options: { message: string }): Promise<void>;
@@ -133,6 +138,12 @@ export interface ExoPlayerPluginInterface {
   /** Enhance settings as JSON, for syncing between devices (native only). */
   getEnhancePrefs(): Promise<{ json: string }>;
   setEnhancePrefs(options: { json: string }): Promise<void>;
+
+  // "Open Downloads" on the player's offline message; the player closes by itself.
+  addListener(
+    eventName: 'openDownloads',
+    listenerFunc: () => void
+  ): Promise<PluginListenerHandle>;
 
   addListener(
     eventName: 'playerClosed',

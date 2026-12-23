@@ -1,18 +1,20 @@
 // SettingsScreen.tsx - Laid out like CineStream's and Mangapill's: Appearance, Playback, Downloads,
-// Haptic Feedback, Data, About (with updates).
+// Haptic Feedback, Data, About (with updates), then the diagnostic blocks under Advanced.
 import React, { useEffect, useState, useRef } from 'react';
 import {
   PlayCircle, SkipForward, Rewind, Captions,
   Info, Bookmark, Clock, Loader2, Vibrate, Droplets,
-  RefreshCw, DownloadCloud, Bug, Upload, Download, ChevronRight, Wind, ThumbsDown, Activity, AlertTriangle, ChevronDown
+  RefreshCw, DownloadCloud, Bug, Upload, Download, ChevronRight, Wind, ThumbsDown, Activity, ShieldCheck, AlertTriangle, ChevronDown, Wifi
 } from 'lucide-react';
 import { getReduceMotion, setReduceMotion } from 'streamkit/core/motion.ts';
 import { clearDismissed, getDismissed } from 'streamkit/core/dismissed.ts';
 import { NOT_INTERESTED_KEY } from '../services/suggestionPrefs';
 import { checkForUpdate, installUpdate, openUpdate } from '../services/updateService';
-import { SettingsSection, SettingsRow, ChoiceRow, Switch, RowValue, SettingsNote, UpdateRows } from 'streamkit/ui/Settings.tsx';
+import { SettingsSection, SettingsRow, ChoiceRow, Switch, RowValue, SettingsNote, UpdateRows, AdvancedSettings } from 'streamkit/ui/Settings.tsx';
+import { getDownloadSettings, setDownloadSettings } from '../services/downloadService';
+import { STORAGE_LIMITS } from 'streamkit/core/downloadQueue.ts';
 import {
-  getUserPreferences, saveUserPreferences, clearWatchHistory,
+  getUserPreferences, saveUserPreferences, clearWatchHistory, clearBookmarks, subscribeLibraryChanges,
   getWatchHistory, getBookmarks, exportBackup, importBackup,
   type UserPreferences
 } from '../services/historyService';
@@ -21,10 +23,10 @@ import { AccountAvatarButton } from '../components/AccountAvatarButton.tsx';
 import { DownloadsPlugin } from '../plugins/downloadsPlugin';
 import { THEME_OPTIONS, type ThemeMode } from '../services/themeService';
 import { getGlassStyle, setGlassStyle } from '../services/glassService';
-import { Preferences } from '@capacitor/preferences';
 import { ConfirmModal } from 'streamkit/ui/ConfirmModal.tsx';
 import {
   hapticToggle,
+  hapticLight,
   hapticMedium,
   hapticSelection,
   hapticSuccess,
@@ -36,7 +38,7 @@ import {
 import { SourceStatusList } from 'streamkit/ui/SourceStatusList.tsx';
 import { readSourceStatus } from 'streamkit/core/sourceStatus.ts';
 import { SOURCE_STATUS_KEY } from '../providers/aniCliCore';
-import { clearRecentProblems, recentProblems } from '../services/errorReporter';
+import { clearRecentProblems, errorReportsOn, recentProblems, setErrorReportsOn } from '../services/errorReporter';
 
 const QUALITIES = [
   { id: 'Auto', label: 'Auto' }, { id: '1080p', label: '1080p' }, { id: '720p', label: '720p' }, { id: '480p', label: '480p' }
@@ -56,6 +58,11 @@ interface SettingsScreenProps {
 
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, onChangeTheme }) => {
   const [prefs, setPrefs] = useState<UserPreferences | null>(null);
+  const [downloadSettings, setDownloadState] = useState(getDownloadSettings);
+  const changeDownloads = (patch: { wifiOnly?: boolean; limitGb?: number }) => {
+    void setDownloadSettings(patch);
+    setDownloadState(getDownloadSettings());
+  };
   const [historyCount, setHistoryCount] = useState<number>(0);
   const [bookmarkCount, setBookmarkCount] = useState<number>(0);
   const [haptics, setHaptics] = useState(getHapticSettings);
@@ -65,16 +72,26 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
   const [showSources, setShowSources] = useState(false);
   const [showProblems, setShowProblems] = useState(false);
   const [problems, setProblems] = useState(recentProblems);
+  const [reports, setReports] = useState(errorReportsOn);
   const [clearing, setClearing] = useState<boolean>(false);
   const [confirmingClearHistory, setConfirmingClearHistory] = useState<boolean>(false);
   const [confirmingClearBookmarks, setConfirmingClearBookmarks] = useState<boolean>(false);
 
-  // Counts are re-read whenever the tab is opened.
+  // Settings and counts are re-read whenever the tab is opened, and when a sync changes them.
   useEffect(() => {
     if (!active) return;
-    getUserPreferences().then(setPrefs);
-    getWatchHistory().then(list => setHistoryCount(list.length));
-    getBookmarks().then(list => setBookmarkCount(list.length));
+    let cancelled = false;
+    const load = () => {
+      void Promise.all([getUserPreferences(), getWatchHistory(), getBookmarks()]).then(([p, history, bookmarks]) => {
+        if (cancelled) return;
+        setPrefs(p);
+        setHistoryCount(history.length);
+        setBookmarkCount(bookmarks.length);
+      });
+    };
+    load();
+    const unsubscribe = subscribeLibraryChanges(load);
+    return () => { cancelled = true; unsubscribe(); };
   }, [active]);
 
   // Crash reporting & backup
@@ -161,7 +178,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
 
   const handleClearBookmarks = async () => {
     setConfirmingClearBookmarks(false);
-    await Preferences.remove({ key: 'anistream_bookmarks' });
+    await clearBookmarks();
     setBookmarkCount(0);
     hapticSuccess();
   };
@@ -248,6 +265,20 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
             value={prefs.downloadQuality || '720'}
             onSelect={q => { hapticSelection(); updatePrefs({ downloadQuality: q }); }}
           />
+          <SettingsRow
+            icon={<Wifi size={18} />}
+            title="Download on Wi-Fi Only"
+            hint="Every download waits for Wi-Fi instead of using mobile data"
+            onClick={toggle(downloadSettings.wifiOnly, () => changeDownloads({ wifiOnly: !downloadSettings.wifiOnly }))}
+            trailing={<Switch on={downloadSettings.wifiOnly} label="Download on Wi-Fi Only" />}
+          />
+          <ChoiceRow
+            title="Storage Limit"
+            hint="Downloads pause when they take up this much space"
+            options={STORAGE_LIMITS}
+            value={String(downloadSettings.limitGb)}
+            onSelect={v => { hapticSelection(); changeDownloads({ limitGb: Number(v) }); }}
+          />
           <ChoiceRow
             title="Auto-Download Next Episodes"
             hint="After half an episode, save the next ones so a binge or a flight is ready"
@@ -257,10 +288,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
           />
           <SettingsRow
             icon={<DownloadCloud size={18} />}
-            title="Wi-Fi Only"
+            title="Auto-Download on Wi-Fi Only"
             hint="Never use mobile data for automatic downloads"
             onClick={toggle(prefs.autoDownloadWifiOnly !== false, () => updatePrefs({ autoDownloadWifiOnly: prefs.autoDownloadWifiOnly === false }))}
-            trailing={<Switch on={prefs.autoDownloadWifiOnly !== false} label="Wi-Fi Only" />}
+            trailing={<Switch on={prefs.autoDownloadWifiOnly !== false} label="Auto-Download on Wi-Fi Only" />}
           />
           <SettingsRow
             icon={<Download size={18} />}
@@ -287,44 +318,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
             disabled={!haptics.enabled}
             onSelect={level => { setHaptics(saveHapticSettings({ intensity: level })); hapticMedium(); }}
           />
-        </SettingsSection>
-
-        <SettingsSection title="Sources">
-          <SettingsRow
-            first
-            icon={<Activity size={18} />}
-            title="Source Status"
-            hint="Which servers answered in the last day, and how fast"
-            onClick={() => { hapticSelection(); setShowSources(v => !v); }}
-            trailing={showSources ? <ChevronDown size={16} color="var(--text-muted)" /> : <ChevronRight size={16} color="var(--text-muted)" />}
-          />
-          {showSources && <SourceStatusList rows={readSourceStatus(SOURCE_STATUS_KEY)} />}
-          <SettingsRow
-            icon={<AlertTriangle size={18} />}
-            title="Recent Problems"
-            hint="What failed lately, kept on this device"
-            onClick={() => { hapticSelection(); setProblems(recentProblems()); setShowProblems(v => !v); }}
-            trailing={<RowValue>{problems.length === 0 ? 'None' : problems.length}</RowValue>}
-          />
-          {showProblems && (
-            <div style={{ padding: '0 16px 14px' }}>
-              {problems.length === 0 ? (
-                <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>Nothing has gone wrong lately.</p>
-              ) : (
-                <>
-                  {problems.slice(0, 10).map(p => (
-                    <div key={`${p.kind}-${p.at}`} style={{ padding: '6px 0', borderBottom: '1px solid var(--border-subtle)' }}>
-                      <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{new Date(p.at).toLocaleString()} · {p.kind}{p.count > 1 ? ` · ${p.count}×` : ''}</div>
-                      <div style={{ fontSize: '13px', color: 'var(--text-primary)', wordBreak: 'break-word' }}>{p.message}</div>
-                    </div>
-                  ))}
-                  <button onClick={() => { hapticSelection(); clearRecentProblems(); setProblems([]); }} className="interactive glass-pill" style={{ marginTop: '10px', padding: '7px 14px', borderRadius: 'var(--radius-pill)', fontSize: '12px', fontWeight: 700, color: 'var(--text-secondary)' }}>
-                    Clear
-                  </button>
-                </>
-              )}
-            </div>
-          )}
         </SettingsSection>
 
         <SettingsSection title="Data">
@@ -369,17 +362,19 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
             onClick={() => { hapticWarning(); setConfirmingClearBookmarks(true); }}
             trailing={<RowValue>{bookmarkCount}</RowValue>}
           />
-          {crashReport && (
-            <SettingsRow
-              danger
-              icon={<Bug size={18} />}
-              title={crashCopied ? 'Crash report copied' : 'Copy Last Crash Report'}
-              hint="The app closed unexpectedly earlier. Copies what happened for the developer."
-              onClick={() => void handleCopyClearCrash()}
-            />
-          )}
           {backupStatus && <SettingsNote>{backupStatus}</SettingsNote>}
           <input ref={fileInputRef} type="file" accept=".json" style={{ display: 'none' }} onChange={handleImportFile} />
+        </SettingsSection>
+
+        <SettingsSection title="Privacy">
+          <SettingsRow
+            first
+            icon={<ShieldCheck size={18} />}
+            title="Send Error Reports"
+            hint="Tells the developer what failed, without titles or your account"
+            onClick={toggle(reports, () => { setErrorReportsOn(!reports); setReports(!reports); })}
+            trailing={<Switch on={reports} label="Send Error Reports" />}
+          />
         </SettingsSection>
 
         <SettingsSection title="About">
@@ -406,6 +401,55 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
             hint="AniStream does not host any media. Everything is fetched from third-party sources."
           />
         </SettingsSection>
+
+        <AdvancedSettings hint="Source status, recent problems and reports" onTap={hapticLight}>
+          <SettingsSection title="Sources">
+            <SettingsRow
+              first
+              icon={<Activity size={18} />}
+              title="Source Status"
+              hint="Which servers answered in the last day, and how fast"
+              onClick={() => { hapticSelection(); setShowSources(v => !v); }}
+              trailing={showSources ? <ChevronDown size={16} color="var(--text-muted)" /> : <ChevronRight size={16} color="var(--text-muted)" />}
+            />
+            {showSources && <SourceStatusList rows={readSourceStatus(SOURCE_STATUS_KEY)} />}
+            <SettingsRow
+              icon={<AlertTriangle size={18} />}
+              title="Recent Problems"
+              hint="What failed lately, kept on this device"
+              onClick={() => { hapticSelection(); setProblems(recentProblems()); setShowProblems(v => !v); }}
+              trailing={<RowValue>{problems.length === 0 ? 'None' : problems.length}</RowValue>}
+            />
+            {showProblems && (
+              <div style={{ padding: '0 16px 14px' }}>
+                {problems.length === 0 ? (
+                  <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>Nothing has gone wrong lately.</p>
+                ) : (
+                  <>
+                    {problems.slice(0, 10).map(p => (
+                      <div key={`${p.kind}-${p.at}`} style={{ padding: '6px 0', borderBottom: '1px solid var(--border-subtle)' }}>
+                        <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{new Date(p.at).toLocaleString()} · {p.kind}{p.count > 1 ? ` · ${p.count}×` : ''}</div>
+                        <div style={{ fontSize: '13px', color: 'var(--text-primary)', wordBreak: 'break-word' }}>{p.message}</div>
+                      </div>
+                    ))}
+                    <button onClick={() => { hapticSelection(); clearRecentProblems(); setProblems([]); }} className="interactive glass-pill" style={{ marginTop: '10px', padding: '7px 14px', borderRadius: 'var(--radius-pill)', fontSize: '12px', fontWeight: 700, color: 'var(--text-secondary)' }}>
+                      Clear
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+            {crashReport && (
+              <SettingsRow
+                danger
+                icon={<Bug size={18} />}
+                title={crashCopied ? 'Crash report copied' : 'Copy Last Crash Report'}
+                hint="The app closed unexpectedly earlier. Copies what happened for the developer."
+                onClick={() => void handleCopyClearCrash()}
+              />
+            )}
+          </SettingsSection>
+        </AdvancedSettings>
 
         <ConfirmModal
           open={confirmingClearHistory}

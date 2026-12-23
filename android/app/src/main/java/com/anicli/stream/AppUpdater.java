@@ -27,26 +27,70 @@ import java.util.Set;
  * Updates the app from its own GitHub releases: downloads the APK, checks that it really is a newer
  * version of this app signed by the same developer, and only then opens Android's installer, which asks
  * the user to confirm. It can install nothing else.
+ *
+ * A broken download carries on where it stopped, and a checked file is kept until the app has been
+ * updated, so a dismissed installer or an app restart does not download it again.
  */
 final class AppUpdater {
     interface Progress {
         void onProgress(long bytes, long total);
     }
 
-    private static final String FILE_NAME = "update.apk";
+    /** One folder per installed version: whatever is in another one was for an update already installed. */
+    private static final String DIR_PREFIX = "updates-";
     private static final long MAX_BYTES = 200L * 1024 * 1024;
     private static final int MAX_REDIRECTS = 5;
 
     private AppUpdater() { }
 
-    /** The file of the last update; removed at every start of the app. */
+    /** Removes downloads left from before the app was last updated (at every start of the app). */
     static void deleteLeftover(Context context) {
+        File cache = context.getCacheDir();
         //noinspection ResultOfMethodCallIgnored
-        file(context).delete();
+        new File(cache, "update.apk").delete(); // where earlier versions put it
+        String current;
+        try {
+            current = dir(context).getName();
+        } catch (IOException e) {
+            return;
+        }
+        File[] found = cache.listFiles();
+        if (found == null) return;
+        for (File f : found) {
+            if (f.getName().startsWith(DIR_PREFIX) && !f.getName().equals(current)) deleteFolder(f);
+        }
     }
 
-    private static File file(Context context) {
-        return new File(context.getCacheDir(), FILE_NAME);
+    private static void deleteFolder(File folder) {
+        File[] files = folder.listFiles();
+        if (files != null) for (File f : files) //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        //noinspection ResultOfMethodCallIgnored
+        folder.delete();
+    }
+
+    private static File dir(Context context) throws IOException {
+        try {
+            long own = versionCode(context.getPackageManager().getPackageInfo(context.getPackageName(), 0));
+            return new File(context.getCacheDir(), DIR_PREFIX + own);
+        } catch (PackageManager.NameNotFoundException e) {
+            throw new IOException(e);
+        }
+    }
+
+    /** The same release file always gets the same name, a changed one another. */
+    static String fileName(String url, long expectedSize) {
+        return Integer.toHexString(url.hashCode()) + "-" + expectedSize;
+    }
+
+    /** How many bytes of a partial download can be kept (0: start over). */
+    static long resumeFrom(long have, long expectedSize) {
+        return expectedSize > 0 && have > 0 && have < expectedSize ? have : 0;
+    }
+
+    /** Whether a partial answer starts where the file ends and runs to the expected end. */
+    static boolean continuesAt(String contentRange, long from, long total) {
+        return contentRange != null && contentRange.equals("bytes " + from + "-" + (total - 1) + "/" + total);
     }
 
     /** A release file of this project on GitHub, over https. */
@@ -86,10 +130,30 @@ final class AppUpdater {
     /** Downloads and checks the update (not on the main thread). A file that fails any check is deleted. */
     static File fetch(Context context, String url, long expectedSize, Progress progress) throws IOException {
         if (!isReleaseUrl(url)) throw new IOException("Updates can only be downloaded from this app's GitHub releases.");
-        File apk = file(context);
+        File folder = dir(context);
+        if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("Could not save the update.");
+        String name = fileName(url, expectedSize);
+        File apk = new File(folder, name + ".apk");
+        File part = new File(folder, name + ".part");
+        File[] others = folder.listFiles();
+        if (others != null) for (File f : others) {
+            if (!f.equals(apk) && !f.equals(part)) //noinspection ResultOfMethodCallIgnored
+                f.delete();
+        }
+        if (apk.exists()) {
+            try {
+                verify(context, apk);
+                progress.onProgress(apk.length(), apk.length());
+                return apk;
+            } catch (IOException e) {
+                //noinspection ResultOfMethodCallIgnored
+                apk.delete();
+            }
+        }
+        if (expectedSize <= 0 || part.length() != expectedSize) download(url, part, expectedSize, progress);
+        if (!part.renameTo(apk)) throw new IOException("Could not save the update.");
         boolean ok = false;
         try {
-            download(url, apk, expectedSize, progress);
             verify(context, apk);
             ok = true;
             return apk;
@@ -107,40 +171,58 @@ final class AppUpdater {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION));
     }
 
-    private static void download(String url, File target, long expectedSize, Progress progress) throws IOException {
-        HttpURLConnection conn = open(url);
-        try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(target)) {
+    private static void download(String url, File part, long expectedSize, Progress progress) throws IOException {
+        long from = resumeFrom(part.length(), expectedSize);
+        HttpURLConnection conn = open(url, from);
+        try {
+            boolean append = conn.getResponseCode() == HttpURLConnection.HTTP_PARTIAL;
+            if (append && !continuesAt(conn.getHeaderField("Content-Range"), from, expectedSize)) {
+                //noinspection ResultOfMethodCallIgnored
+                part.delete();
+                throw new IOException("The download could not be continued. Try again.");
+            }
             long total = expectedSize > 0 ? expectedSize : conn.getContentLengthLong();
-            byte[] buffer = new byte[16384];
-            long done = 0;
-            long lastNotified = 0;
-            int n;
-            while ((n = in.read(buffer)) > 0) {
-                done += n;
-                if (done > MAX_BYTES) throw new IOException("The update is larger than expected.");
-                out.write(buffer, 0, n);
-                long now = System.currentTimeMillis();
-                if (now - lastNotified > 200 || done == total) {
-                    lastNotified = now;
-                    progress.onProgress(done, total);
+            long done = append ? from : 0;
+            boolean tooLarge = false;
+            try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(part, append)) {
+                byte[] buffer = new byte[16384];
+                long lastNotified = 0;
+                int n;
+                while ((n = in.read(buffer)) > 0) {
+                    done += n;
+                    tooLarge = done > MAX_BYTES || (total > 0 && done > total);
+                    if (tooLarge) break;
+                    out.write(buffer, 0, n);
+                    long now = System.currentTimeMillis();
+                    if (now - lastNotified > 200 || done == total) {
+                        lastNotified = now;
+                        progress.onProgress(done, total);
+                    }
                 }
             }
+            if (tooLarge) {
+                //noinspection ResultOfMethodCallIgnored
+                part.delete();
+                throw new IOException("The update is larger than expected.");
+            }
+            // What arrived is kept: the next try carries on from here.
             if (total > 0 && done != total) throw new IOException("The download was cut short. Try again.");
         } finally {
             conn.disconnect();
         }
     }
 
-    /** Follows redirects by hand, so that none can lead away from GitHub. */
-    private static HttpURLConnection open(String url) throws IOException {
+    /** Follows redirects by hand, so that none can lead away from GitHub. Asks for the rest from {@code from}. */
+    private static HttpURLConnection open(String url, long from) throws IOException {
         String current = url;
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
             HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(15_000);
             conn.setReadTimeout(30_000);
+            if (from > 0) conn.setRequestProperty("Range", "bytes=" + from + "-");
             int code = conn.getResponseCode();
-            if (code == HttpURLConnection.HTTP_OK) return conn;
+            if (code == HttpURLConnection.HTTP_OK || (from > 0 && code == HttpURLConnection.HTTP_PARTIAL)) return conn;
             String next = conn.getHeaderField("Location");
             conn.disconnect();
             if (code < 300 || code >= 400 || next == null) throw new IOException("GitHub answered with HTTP " + code + ".");

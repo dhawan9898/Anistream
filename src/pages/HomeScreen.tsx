@@ -2,8 +2,9 @@ import React, { useState, useEffect, useRef, useMemo, useSyncExternalStore } fro
 import { ChevronDown, RefreshCw } from 'lucide-react';
 import { getTrendingAnime, refreshBrowsePages, type AnimeItem } from '../providers/aniCliCore';
 import { getWatchHistory, isEpisodeFinished, subscribeLibraryChanges, type WatchHistoryItem } from '../services/historyService';
+import { usePendingRemovalKey } from 'streamkit/ui/UndoToast.tsx';
 import { RailSection, RailSkeleton, ResumeCard } from 'streamkit/ui/Rail.tsx';
-import { clearGenrePages, DEFAULT_GENRES, getAnimeByGenre, getAnimeDetails, getGenres, type Genre } from '../providers/catalogService';
+import { POPULAR, clearGenrePages, DEFAULT_GENRES, getAnimeByGenre, getAnimeDetails, getGenres, type Genre } from '../providers/catalogService';
 import { blendRecommendations } from 'streamkit/core/recommend.ts';
 import { genreAffinity, historyEngagement, strongestSeeds } from '../services/forYou';
 import { dismissedVersion, getDismissed, subscribeDismissed } from 'streamkit/core/dismissed.ts';
@@ -94,7 +95,6 @@ interface ForYou {
 interface HomeScreenProps {
   onSelectAnime: (anime: AnimeItem) => void;
   onResumeEpisode: (history: WatchHistoryItem, rect?: DOMRect) => void;
-  onOpenSearch: () => void;
   onSelectGenre: (genre: Genre) => void;
   // True while a player covers this screen.
   paused?: boolean;
@@ -103,7 +103,6 @@ interface HomeScreenProps {
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   onSelectAnime,
   onResumeEpisode,
-  onOpenSearch,
   onSelectGenre,
   paused = false
 }) => {
@@ -117,6 +116,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   }, []);
 
   const [history, setHistory] = useState<WatchHistoryItem[]>([]);
+  // An entry removed in the Library stays out of Continue Watching while Undo is still offered.
+  const removing = usePendingRemovalKey();
+  const shownHistory = history.filter(h => h.animeId !== removing);
   const [trending, setTrending] = useState<AnimeItem[]>([]);
   const [loadingTrending, setLoadingTrending] = useState<boolean>(true);
   const [trendingError, setTrendingError] = useState<boolean>(false);
@@ -138,10 +140,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   };
 
   const onTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    pullStart.current = e.currentTarget.scrollTop <= 0 && !refreshing ? e.touches[0].clientY : null;
+    // Two fingers, or a zoomed-in screen being moved around, are not a pull.
+    const zooming = e.touches.length > 1 || (window.visualViewport?.scale ?? 1) > 1.01;
+    pullStart.current = !zooming && e.currentTarget.scrollTop <= 0 && !refreshing ? e.touches[0].clientY : null;
   };
   const onTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
     if (pullStart.current === null) return;
+    if (e.touches.length > 1) { pullStart.current = null; setPull(0); return; }
     const dy = e.touches[0].clientY - pullStart.current;
     if (dy <= 0 || e.currentTarget.scrollTop > 0) { if (pull) setPull(0); return; }
     setPull(Math.min(dy * 0.5, 96));
@@ -349,9 +354,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <HeroCarousel items={trending} onSelect={onSelectAnime} paused={paused} />
       )}
 
-      {history.length > 0 && (
+      {shownHistory.length > 0 && (
         <RailSection title="Continue Watching">
-          {history.map(item => {
+          {shownHistory.slice(0, 30).map(item => {
             const minutesLeft = Math.max(1, Math.round((item.duration - item.currentTime) / 60));
             return (
               <ResumeCard
@@ -369,7 +374,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       )}
 
       {(loadingTrending || trending.length > 0) && (
-        <RailSection title="Popular Anime" onSeeAll={onOpenSearch}>
+        <RailSection title="Popular Anime" onSeeAll={() => { hapticLight(); onSelectGenre(POPULAR); }}>
           {loadingTrending
             ? <RailSkeleton width={TILE_W} />
             : trending.map(anime => <PosterCard key={anime.id} anime={anime} width={TILE_W} onSelect={onSelectAnime} />)}

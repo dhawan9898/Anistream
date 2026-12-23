@@ -636,3 +636,22 @@
 @keyframes rowRise { from { opacity: 0.2; translate: 0 34px; scale: 0.96; } to { opacity: 1; translate: 0 0; scale: 1; } }
 @keyframes backdropSink { to { transform: translate3d(0, 16%, 0) scale(1.14); } }
 @keyframes barShow { to { opacity: 1; } }
+
+/* Removed, with a way back. Above the dock. */
+.undo-region { position: absolute; left: var(--nav-w, 0px); right: 0; bottom: calc(96px + var(--safe-bottom)); z-index: 9000; display: flex; justify-content: center; padding: 0 16px; pointer-events: none; }
+.undo-toast { display: flex; align-items: center; gap: 12px; max-width: 420px; min-height: 52px; padding: 4px 6px 4px 18px; border-radius: var(--radius-pill); font-size: 13px; color: var(--text-primary); pointer-events: auto; animation: undoIn 0.25s ease-out; }
+.undo-toast > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.undo-btn { flex: none; min-height: 44px; padding: 0 18px; border: none; border-radius: var(--radius-pill); background: var(--on-bg); color: var(--on-fg); font-weight: 700; font-size: 13px; }
+@keyframes undoIn { from { opacity: 0; transform: translateY(12px); } }
+
+.advanced-toggle { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 26px; padding: 14px 16px; min-height: 56px; border: none; border-radius: var(--radius-lg); color: var(--text-primary); font-size: 15px; font-weight: 700; text-align: left; }
+.advanced-toggle small { display: block; margin-top: 2px; font-size: 12px; font-weight: 500; color: var(--text-secondary); }
+.advanced-mark { font-size: 22px; color: var(--text-muted); }
+
+/* Comfortable to touch: controls are at least 44px high. The segmented choices keep one row (the
+   sliding light is placed by counting them), so they grow in height only. */
+.seg-track > .seg-pill { min-height: 48px; }
+.hero-dot { height: 32px; }
+.hero-dot::before, .hero-dot::after { inset-block-start: 15px; }
+@media (prefers-reduced-motion: reduce) { .undo-toast { animation: none; } }
+:root[data-motion="reduced"] .undo-toast { animation: none; }

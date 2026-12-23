@@ -33,6 +33,11 @@ import java.util.List;
  *       blur source is rendered first).</li>
  * </ul>
  *
+ * In CineStream everything here is off until the viewer turns "Video enhance" on; AniStream starts
+ * with it on (onByDefault). Only what the viewer picked
+ * runs, at the strength they picked (Light / Medium / Strong). Nothing crops or re-frames the picture
+ * by itself.
+ *
  * Fit / Crop / Fill are handled inside the fill shader (so toggling them costs nothing and works
  * while paused after a re-render); the PlayerView just shows the output frame stretched to its size.
  */
@@ -40,24 +45,39 @@ import java.util.List;
 public final class VideoEnhance {
     private VideoEnhance() {}
 
-    // Sharpening choices (stored).
-    public static final int SHARP_AUTO = 0;   // "On": the processing is chosen per stream from its resolution
+    // Sharpening choices (stored). The viewer picks the strength; nothing switches on by itself.
+    public static final int SHARP_MEDIUM = 0;   // also what older builds stored for "On (automatic)"
     public static final int SHARP_OFF = 1;
+    public static final int SHARP_LIGHT = 5;
+    public static final int SHARP_STRONG = 7;
+    /** @deprecated kept for older callers: the old automatic "On" is Medium now. */
+    @Deprecated
+    public static final int SHARP_AUTO = SHARP_MEDIUM;
 
     // What "On" resolves to for a given stream (internal).
     private static final int LVL_SHARP = 2;         // natural-looking sharpening
     private static final int LVL_ANIME = 3;         // line-art restoration
     private static final int LVL_ANIME_PLUS = 4;    // + edge-preserving denoise first, refined lines after
 
-    /** The processing level for a stream of this height; SHARP_OFF means leave it alone. */
-    private static int autoLevel(boolean animeApp, boolean saver, int height) {
+    /**
+     * Which filter a stream of this height gets once the viewer has turned sharpening on. It is
+     * never switched off for "already crisp" streams: the viewer chose it, so it runs.
+     */
+    private static int filterFor(boolean animeApp, boolean saver, int height) {
         if (animeApp) {
             if (height <= 576) return saver ? LVL_ANIME : LVL_ANIME_PLUS;   // old / SD anime: everything
             if (height <= 900) return LVL_ANIME;
-            if (height <= 1080) return LVL_SHARP;
-            return SHARP_OFF;                                               // already crisp
         }
-        return height <= 720 ? LVL_SHARP : SHARP_OFF;
+        return LVL_SHARP;
+    }
+
+    /** How hard the chosen strength pushes, relative to Medium. */
+    private static float strengthGain(int mode) {
+        return mode == SHARP_LIGHT ? 0.55f : mode == SHARP_STRONG ? 1.5f : 1f;
+    }
+
+    public static String sharpenLabel(int mode) {
+        return mode == SHARP_OFF ? "Off" : mode == SHARP_LIGHT ? "Light" : mode == SHARP_STRONG ? "Strong" : "Medium";
     }
 
     // Fit modes the fill shader understands (same order as the player's Fit / Crop / Fill button).
@@ -66,6 +86,11 @@ public final class VideoEnhance {
     public static final int FILL = 2;
 
     private static final String PREFS = "video_enhance";
+    // Master switch for the picture effects. Off until the viewer turns it on: with it off the
+    // player shows the stream exactly as decoded (no upscale, no fill, no bar cropping).
+    private static final String KEY_ENABLED = "videoEnhanceOn";
+    /** Set by the player when it opens: whether this app starts with enhancement on. */
+    static boolean onByDefault = false;
     private static final String KEY_SHARPEN = "sharpen";
     private static final String KEY_AMBIENT = "ambient";
     private static final String KEY_VIVID = "vivid";
@@ -137,8 +162,18 @@ public final class VideoEnhance {
         SharedPreferences p = prefs(c);
         int v = hasShow(title) ? p.getInt(showKey(title, KEY_SHARPEN), p.getInt(KEY_SHARPEN, SHARP_AUTO))
                 : p.getInt(KEY_SHARPEN, SHARP_AUTO);
-        // Older builds stored Sharp / Anime / Anime+: they all mean "on" now.
-        return v == SHARP_OFF ? SHARP_OFF : SHARP_AUTO;
+        // Older builds stored Sharp / Anime / Anime+ (2..4) or automatic (0): all of those are Medium.
+        if (v == SHARP_OFF || v == SHARP_LIGHT || v == SHARP_STRONG) return v;
+        return SHARP_MEDIUM;
+    }
+
+    /** Is video enhancement switched on at all? */
+    public static boolean isEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_ENABLED, onByDefault);
+    }
+
+    public static void setEnabled(Context c, boolean on) {
+        prefs(c).edit().putBoolean(KEY_ENABLED, on).apply();
     }
 
     public static void setSharpen(Context c, String title, int mode) {
@@ -149,7 +184,7 @@ public final class VideoEnhance {
 
     public static boolean getAmbient(Context c, String title) {
         SharedPreferences p = prefs(c);
-        boolean global = p.getBoolean(KEY_AMBIENT, true);
+        boolean global = p.getBoolean(KEY_AMBIENT, onByDefault);
         return hasShow(title) ? p.getBoolean(showKey(title, KEY_AMBIENT), global) : global;
     }
 
@@ -284,6 +319,15 @@ public final class VideoEnhance {
         if (hasShow(title)) prefs(c).edit().putLong(showKey(title, "subOffset"), ms).apply();
     }
 
+    /** The playback speed picked for this show, for its next episodes too. */
+    public static float getSpeed(Context c, String title) {
+        return hasShow(title) ? prefs(c).getFloat(showKey(title, "speed"), 1f) : 1f;
+    }
+
+    public static void setSpeed(Context c, String title, float speed) {
+        if (hasShow(title)) prefs(c).edit().putFloat(showKey(title, "speed"), speed).apply();
+    }
+
     public static boolean getStats(Context c) { return prefs(c).getBoolean(KEY_STATS, false); }
     public static void setStats(Context c, boolean on) { prefs(c).edit().putBoolean(KEY_STATS, on).apply(); }
 
@@ -299,7 +343,7 @@ public final class VideoEnhance {
 
     /** One line for error reports: what was switched on, and on what hardware. */
     public static String diagnostics(Context c, boolean animeApp, String title) {
-        return "enhance[sharpen=" + getSharpen(c, title) + " glow=" + getAmbient(c, title)
+        return "enhance[on=" + isEnabled(c) + " sharpen=" + sharpenLabel(getSharpen(c, title)) + " glow=" + getAmbient(c, title)
                 + " vivid=" + getVivid(c, title) + " audio=" + getAudio(c, title)
                 + " spatial=" + getSpatial(c, title) + " bypass=" + bypassed + " disabled=" + disabledForSession
                 + " anime=" + animeApp + "] gpu=" + gpuName + " device=" + android.os.Build.MODEL
@@ -309,10 +353,11 @@ public final class VideoEnhance {
     /** Short status for the stats badge. */
     public static String statusLine(Context c, String title, Live live) {
         if (disabledForSession) return "fx off (failed on this device)";
-        if (bypassed) return "fx bypassed";
-        return String.format(java.util.Locale.US, "fx sharpen=%s glow=%s vivid=%s  strength %.2f%s",
-                getSharpen(c, title) == SHARP_OFF ? "off" : "on", getAmbient(c, title) ? "on" : "off",
-                getVivid(c, title) ? "on" : "off", live.strength, live.refine ? "  +refine" : "");
+        if (bypassed) return "fx paused (phone hot)";
+        if (!isEnabled(c)) return "fx off";
+        return String.format(java.util.Locale.US, "fx sharpen=%s glow=%s vivid=%s%s",
+                sharpenLabel(getSharpen(c, title)).toLowerCase(java.util.Locale.ROOT), getAmbient(c, title) ? "on" : "off",
+                getVivid(c, title) ? "on" : "off", live.refine ? "  +refine" : "");
     }
 
     public static boolean isDisabledForSession() {
@@ -324,13 +369,13 @@ public final class VideoEnhance {
     }
 
     public static boolean ambientActive(Context c, String title) {
-        return !disabledForSession && !bypassed && getAmbient(c, title);
+        return !disabledForSession && !bypassed && isEnabled(c) && getAmbient(c, title);
     }
 
     /** Builds the effect chain for the current settings; empty when everything is off. */
     public static List<Effect> buildEffects(Context c, boolean animeApp, Live live, String title) {
         List<Effect> effects = new ArrayList<>();
-        if (disabledForSession || bypassed) return effects;
+        if (disabledForSession || bypassed || !isEnabled(c)) return effects;
         int sharpen = getSharpen(c, title);
         boolean vivid = getVivid(c, title);
         // Battery saver: the heaviest processing (Anime+) drops to plain Anime.
@@ -343,8 +388,9 @@ public final class VideoEnhance {
         // ... and refine the lines again at display resolution, where thinning is cleanest.
         // Each stage decides per stream whether it has anything to do and otherwise just copies.
         if (on && animeApp) effects.add(new RefineEffect(live));
-        // Films often carry black bars inside the video itself: only the movie app looks for them.
-        if (getAmbient(c, title)) effects.add(new AmbientFillEffect(live, !animeApp));
+        // The glow never crops the picture by itself (no automatic black-bar zoom): Fit / Crop / Fill
+        // on the player is the only thing that changes how much of the frame shows.
+        if (getAmbient(c, title)) effects.add(new AmbientFillEffect(live, false));
         return effects;
     }
 
@@ -606,7 +652,7 @@ public final class VideoEnhance {
         }
 
         private int resolve(int height) {
-            return mode == SHARP_OFF ? SHARP_OFF : autoLevel(animeApp, saver, height);
+            return mode == SHARP_OFF ? SHARP_OFF : filterFor(animeApp, saver, height);
         }
 
         @Override
@@ -666,9 +712,10 @@ public final class VideoEnhance {
                 program.setFloatsUniform("uInSize", new float[] {inW, inH});
                 program.setFloatsUniform("uTexel", new float[] {1f / inW, 1f / inH});
                 program.setFloatUniform("uPlain", plain ? 1f : 0f);
-                float strength = Math.max(0.6f, Math.min(1.4f, live.strength));
-                program.setFloatUniform("uAmount", amount * strength);
-                program.setFloatUniform("uDeblock", deblock * Math.min(1.3f, strength));
+                // The strength is the viewer's choice (Light / Medium / Strong), applied as chosen.
+                float gain = strengthGain(mode);
+                program.setFloatUniform("uAmount", amount * gain);
+                program.setFloatUniform("uDeblock", deblock * Math.min(1.3f, gain));
                 program.setFloatUniform("uDark", dark);
                 program.setFloatUniform("uThin", thin);
                 program.setFloatUniform("uCore", core);
@@ -754,7 +801,7 @@ public final class VideoEnhance {
         public Size configure(int inputWidth, int inputHeight) {
             inW = Math.max(1, inputWidth);
             inH = Math.max(1, inputHeight);
-            active = !hdr && autoLevel(true, saver, inH) == LVL_ANIME_PLUS;
+            active = !hdr && filterFor(true, saver, inH) == LVL_ANIME_PLUS;
             return new Size(inW, inH);
         }
 

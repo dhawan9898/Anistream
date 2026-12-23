@@ -16,7 +16,7 @@ export function useDialogFocus<T extends HTMLElement>(open: boolean): RefObject<
     const previous = document.activeElement as HTMLElement | null;
     const root = ref.current;
     if (root) {
-      const preferred = root.querySelector<HTMLElement>('[data-autofocus]')
+      const preferred = root.querySelector<HTMLElement>('[data-autofocus]:not([disabled])')
         ?? root.querySelector<HTMLElement>('[aria-current="true"], [aria-pressed="true"], [aria-checked="true"]')
         ?? root.querySelector<HTMLElement>(FOCUSABLE);
       const target = preferred ?? root;

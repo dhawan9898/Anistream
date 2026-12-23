@@ -11,7 +11,7 @@ import { useBackHandler } from 'streamkit/core/backStack.ts';
 import { useDialogFocus } from 'streamkit/ui/useDialogFocus.ts';
 import type { AnimeItem } from '../providers/aniCliCore';
 import { getAnimeDetails, resolveAnime } from '../providers/catalogService';
-import { getBookmarks, subscribeLibraryChanges, toggleBookmark } from '../services/historyService';
+import { getBookmarks, isSameTitle, subscribeLibraryChanges, toggleBookmark } from '../services/historyService';
 import { closePreview, getPreview, subscribePreview } from '../services/previewService';
 import { hapticLight, hapticMedium, hapticSuccess } from '../services/hapticsService';
 
@@ -59,11 +59,11 @@ const PreviewCard: React.FC<{ anime: AnimeItem; onOpenDetails: (anime: AnimeItem
 
   useEffect(() => {
     let cancelled = false;
-    const sync = () => getBookmarks().then(list => { if (!cancelled) setSaved(list.some(b => b.id === resolved.id)); });
+    const sync = () => getBookmarks().then(list => { if (!cancelled) setSaved(list.some(b => isSameTitle(b, [resolved, anime]))); });
     void sync();
     const unsubscribe = subscribeLibraryChanges(sync);
     return () => { cancelled = true; unsubscribe(); };
-  }, [resolved.id]);
+  }, [resolved, anime]);
 
   const meta = [resolved.type || anime.type || 'TV', ...genres.slice(0, 3)].filter(Boolean).join(' • ');
 
@@ -130,7 +130,7 @@ const PreviewCard: React.FC<{ anime: AnimeItem; onOpenDetails: (anime: AnimeItem
               <Info size={18} /><span>More Info</span>
             </button>
             <button
-              onClick={async () => { const now = await toggleBookmark(resolved); if (now) hapticSuccess(); else hapticLight(); }}
+              onClick={async () => { const now = await toggleBookmark(resolved, anime); if (now) hapticSuccess(); else hapticLight(); }}
               className="interactive glass-pill"
               aria-pressed={saved}
               aria-label={saved ? 'Remove from My List' : 'Add to My List'}

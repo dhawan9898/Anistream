@@ -15,4 +15,6 @@ export interface PlayerEpisode {
   id: string;
   number: string | number;
   title?: string;
+  synopsis?: string;
+  thumbnail?: string;
 }

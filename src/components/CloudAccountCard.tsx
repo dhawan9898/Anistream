@@ -1,6 +1,6 @@
 // CloudAccountCard.tsx - Settings & Profile: sign in to sync history, My List and settings between devices.
 import React, { useEffect, useState } from 'react';
-import { Cloud, RefreshCw, LogOut, KeyRound, ArrowLeft, Send } from 'lucide-react';
+import { Cloud, RefreshCw, LogOut, KeyRound, ArrowLeft, Send, Trash2 } from 'lucide-react';
 import { cloud } from '../services/cloudAccount.ts';
 import type { CloudStatus } from '../services/cloudSync.ts';
 
@@ -31,6 +31,13 @@ const button = (primary: boolean): React.CSSProperties => ({
   gap: '6px'
 });
 
+const linkButton: React.CSSProperties = {
+  background: 'none', border: 'none', color: 'var(--text-muted)', fontSize: '12px', padding: '4px 8px', minHeight: '44px', cursor: 'pointer',
+  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px'
+};
+
+const validEmail = (email: string) => /^\S+@\S+\.\S+$/.test(email.trim());
+
 function ago(at: number | null): string {
   if (!at) return 'not synced yet';
   const min = Math.round((Date.now() - at) / 60000);
@@ -47,7 +54,15 @@ export const CloudAccountCard: React.FC<{ spacing?: number; embedded?: boolean }
   const [otpCode, setOtpCode] = useState('');
   const [showOtp, setShowOtp] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
+  const [message, setMessageText] = useState<string | null>(null);
+  // Good news is not shown in the colour of an error.
+  const [isNotice, setIsNotice] = useState(false);
+  const setMessage = (text: string | null) => { setMessageText(text); setIsNotice(false); };
+  const setNotice = (text: string) => { setMessageText(text); setIsNotice(true); };
+  // Forgotten password: first the email address, then the code from the email with a new password.
+  const [reset, setReset] = useState<'off' | 'email' | 'code'>('off');
+  const [resetCode, setResetCode] = useState('');
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => cloud.subscribe(setStatus), []);
 
@@ -67,7 +82,7 @@ export const CloudAccountCard: React.FC<{ spacing?: number; embedded?: boolean }
         const { needsConfirmation } = await cloud.signUp(email, password);
         if (needsConfirmation) {
           setShowOtp(true);
-          setMessage('Confirmation email sent! Enter the 6-digit code or paste it below.');
+          setNotice('Confirmation email sent! Enter the 6-digit code or paste it below.');
         } else {
           setPassword('');
         }
@@ -105,12 +120,61 @@ export const CloudAccountCard: React.FC<{ spacing?: number; embedded?: boolean }
     setMessage(null);
     try {
       await cloud.resendOtp(email);
-      setMessage('A new confirmation code has been sent to your email.');
+      setNotice('A new confirmation code has been sent to your email.');
     } catch (e) {
       setMessage(e instanceof Error ? e.message : 'Could not resend code. Try again later.');
     } finally {
       setBusy(false);
     }
+  };
+
+  const attempt = async (action: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    setMessage(null);
+    try { await action(); } catch (e) {
+      setMessage(e instanceof Error ? e.message : 'Something went wrong. Try again.');
+    } finally { setBusy(false); }
+  };
+
+  const sendResetEmail = () => {
+    if (!validEmail(email)) { setMessage('Enter a valid email address.'); return; }
+    void attempt(async () => {
+      await cloud.requestPasswordReset(email);
+      setReset('code');
+      setNotice(`If ${email.trim()} has an account, an email is on its way.`);
+    });
+  };
+
+  const saveNewPassword = () => {
+    if (!resetCode.trim()) { setMessage('Enter the code from the email.'); return; }
+    if (password.length < 6) { setMessage('The password needs at least 6 characters.'); return; }
+    void attempt(async () => {
+      await cloud.resetPassword(email, resetCode, password);
+      setReset('off');
+      setResetCode('');
+      setPassword('');
+    });
+  };
+
+  const deleteAccount = () => {
+    if (!password) { setMessage('Enter your password to delete the account.'); return; }
+    void attempt(async () => {
+      const { accountRemoved } = await cloud.deleteAccount(password);
+      setDeleting(false);
+      setPassword('');
+      setNotice(accountRemoved
+        ? 'Your account and its synced data are deleted. What is on this device stays.'
+        : 'Your synced data is deleted. Your other devices are signed out within an hour. The email address itself could not be removed yet.');
+    });
+  };
+
+  const show = (next: 'signin' | 'forgot' | 'delete') => {
+    setReset(next === 'forgot' ? 'email' : 'off');
+    setDeleting(next === 'delete');
+    setResetCode('');
+    setPassword('');
+    setMessage(null);
   };
 
   return (
@@ -149,7 +213,22 @@ export const CloudAccountCard: React.FC<{ spacing?: number; embedded?: boolean }
           </div>
         </div>
 
-        {status.user ? (
+        {status.user && deleting ? (
+          <form onSubmit={e => { e.preventDefault(); deleteAccount(); }} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <p style={{ fontSize: '13px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+              This deletes the account and everything synced with it, for AniStream, CineStream and Mangapill, on all devices. It cannot be undone. What is saved on this device stays.
+            </p>
+            <input style={field} type="password" autoComplete="current-password" aria-label="Password" placeholder="Password" value={password} onChange={e => setPassword(e.target.value)} />
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <button type="button" className="interactive" style={button(false)} disabled={busy} onClick={() => show('signin')}>Cancel</button>
+              <button type="submit" className="interactive" style={{ ...button(true), background: '#b81d24' }} disabled={busy}>
+                <Trash2 size={14} />
+                {busy ? 'Deleting…' : 'Delete account'}
+              </button>
+            </div>
+          </form>
+        ) : status.user ? (
+          <>
           <div style={{ display: 'flex', gap: '8px', marginTop: '12px' }}>
             <button className="interactive" style={button(true)} disabled={status.syncing} onClick={() => void cloud.syncNow()}>
               <RefreshCw size={14} className={status.syncing ? 'animate-spin' : ''} />
@@ -160,6 +239,36 @@ export const CloudAccountCard: React.FC<{ spacing?: number; embedded?: boolean }
               Sign out
             </button>
           </div>
+          <button type="button" className="interactive" style={{ ...linkButton, width: '100%', marginTop: '4px' }} onClick={() => show('delete')}>
+            Delete account
+          </button>
+          </>
+        ) : reset !== 'off' ? (
+          <form onSubmit={e => { e.preventDefault(); if (reset === 'email') sendResetEmail(); else saveNewPassword(); }} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {reset === 'email' ? (
+              <>
+                <p style={{ fontSize: '13px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>Enter your email address to get a code for a new password.</p>
+                <input style={field} type="email" autoComplete="email" aria-label="Email" placeholder="Email" value={email} onChange={e => setEmail(e.target.value)} />
+              </>
+            ) : (
+              <>
+                <p style={{ fontSize: '13px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                  Enter the code from the email. If it only has a link, do not open it: press and hold it, copy it and paste it here.
+                </p>
+                <input style={field} type="text" autoComplete="one-time-code" aria-label="Code or link from the email" placeholder="Code or link" value={resetCode} onChange={e => setResetCode(e.target.value)} />
+                <input style={field} type="password" autoComplete="new-password" aria-label="New password" placeholder="New password" value={password} onChange={e => setPassword(e.target.value)} />
+              </>
+            )}
+            <button type="submit" className="interactive" style={{ ...button(true), flex: 'none' }} disabled={busy}>
+              {busy ? 'Please wait…' : reset === 'email' ? 'Send code' : 'Save password and sign in'}
+            </button>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <button type="button" className="interactive" style={linkButton} onClick={() => show('signin')}>
+                <ArrowLeft size={13} /> Back to Sign In
+              </button>
+              {reset === 'code' && <button type="button" className="interactive" style={linkButton} disabled={busy} onClick={sendResetEmail}>Send again</button>}
+            </div>
+          </form>
         ) : showOtp ? (
           <form onSubmit={e => { e.preventDefault(); void handleVerifyOtp(); }} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             <p style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
@@ -205,11 +314,12 @@ export const CloudAccountCard: React.FC<{ spacing?: number; embedded?: boolean }
                 Create account
               </button>
             </div>
+            <button type="button" className="interactive" style={linkButton} onClick={() => show('forgot')}>Forgot your password?</button>
             <button
               type="button"
               className="interactive"
               onClick={() => { setShowOtp(true); setMessage(null); }}
-              style={{ background: 'none', border: 'none', color: 'var(--text-muted)', fontSize: '12px', padding: '4px', textAlign: 'center', cursor: 'pointer', marginTop: '2px' }}
+              style={linkButton}
             >
               Have a confirmation code? Verify here
             </button>
@@ -217,7 +327,7 @@ export const CloudAccountCard: React.FC<{ spacing?: number; embedded?: boolean }
         )}
 
         {(message || status.error) && (
-          <p role="status" style={{ fontSize: '12px', color: message && !status.error ? 'var(--accent-primary)' : 'var(--accent-danger)', marginTop: '10px', lineHeight: 1.4 }}>
+          <p role="status" style={{ fontSize: '12px', color: message && isNotice ? 'var(--text-primary)' : 'var(--accent-danger)', marginTop: '10px', lineHeight: 1.4 }}>
             {message ?? `Sync notice: ${status.error}`}
           </p>
         )}

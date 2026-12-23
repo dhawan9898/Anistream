@@ -15,6 +15,8 @@ import type { DownloadRecord } from '../services/downloadService';
 import { hapticLight, hapticMedium, hapticWarning, hapticSuccess } from '../services/hapticsService';
 import { EmptyState } from 'streamkit/ui/EmptyState.tsx';
 import { pressable } from '../components/pressable';
+import { removeWithUndo } from 'streamkit/core/undo.ts';
+import { usePendingRemovalKey } from 'streamkit/ui/UndoToast.tsx';
 
 interface HistoryScreenProps {
   // True while this tab is the visible one (tabs stay mounted when hidden).
@@ -26,18 +28,30 @@ interface HistoryScreenProps {
   onPlayDownload: (record: DownloadRecord) => void;
   // Empty lists offer a way to fill them: Home.
   onBrowse?: () => void;
+  // Goes up each time Downloads should be shown.
+  showDownloads?: number;
 }
+
+// Titles shown at first, and added by each "Show more".
+const PAGE = 60;
 
 export const HistoryScreen: React.FC<HistoryScreenProps> = ({
   active,
   onPlayHistoryItem,
   onSelectAnime,
   onPlayDownload,
-  onBrowse
+  onBrowse,
+  showDownloads = 0
 }) => {
   const downloads = useDownloads();
   const downloadedCount = downloads.filter(d => d.state === 'completed').length;
   const [activeTab, setActiveTab] = useState<'history' | 'bookmarks' | 'downloads'>('history');
+  const [shownFor, setShownFor] = useState(0);
+  if (showDownloads !== shownFor) {
+    setShownFor(showDownloads);
+    setActiveTab('downloads');
+  }
+  const [visible, setVisible] = useState(PAGE);
   const [historyList, setHistoryList] = useState<WatchHistoryItem[]>([]);
   const [bookmarkedAnime, setBookmarkedAnime] = useState<AnimeItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -72,6 +86,10 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
     };
   }, [active]);
 
+  // A removed entry is hidden at once and only really removed when the Undo bar goes.
+  const removing = usePendingRemovalKey();
+  const shownHistory = historyList.filter(h => h.animeId !== removing);
+
   const handleClearHistory = async () => {
     await clearWatchHistory();
     setHistoryList([]);
@@ -79,11 +97,18 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
     hapticSuccess();
   };
 
-  const handleRemoveItem = async (e: React.MouseEvent, item: WatchHistoryItem) => {
+  const handleRemoveItem = (e: React.MouseEvent, item: WatchHistoryItem) => {
     e.stopPropagation(); // don't start playback via the card underneath
     hapticLight();
-    const updated = await removeWatchHistoryItem(item.animeId);
-    setHistoryList(updated);
+    // The row goes with its button: keep the remote's focus on the neighbouring entry.
+    const row = e.currentTarget.closest<HTMLElement>('.media-row');
+    const neighbour = (row?.nextElementSibling ?? row?.previousElementSibling) as HTMLElement | null;
+    neighbour?.focus({ preventScroll: true });
+    removeWithUndo({
+      key: item.animeId,
+      label: item.animeTitle,
+      commit: () => { void removeWatchHistoryItem(item.animeId).then(setHistoryList); }
+    });
   };
 
   return (
@@ -92,7 +117,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
       <div className="screen-bar" style={{ justifyContent: 'space-between' }}>
         <h1 className="screen-title">My Library</h1>
         
-        {activeTab === 'history' && historyList.length > 0 && (
+        {activeTab === 'history' && shownHistory.length > 0 && (
           <button
             onClick={() => { hapticWarning(); setConfirmingClear(true); }}
             className="interactive"
@@ -133,7 +158,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
           >
             <Clock size={16} />
             <span className="seg-label">History</span>
-            {historyList.length > 0 && <span className="seg-count">{historyList.length}</span>}
+            {shownHistory.length > 0 && <span className="seg-count">{shownHistory.length}</span>}
           </button>
           <button
             onClick={() => { hapticLight(); setActiveTab('bookmarks'); }}
@@ -163,7 +188,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
             <Loader2 size={24} className="animate-spin" />
           </div>
         ) : activeTab === 'history' ? (
-          historyList.length === 0 ? (
+          shownHistory.length === 0 ? (
             <EmptyState
               icon={<Clock size={40} color="var(--accent-primary)" />}
               title="No watch history"
@@ -172,13 +197,13 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
             />
           ) : (
             <div className="tab-panel" style={{ display: 'flex', flexDirection: 'column' }}>
-              {historyList.map((item) => {
+              {shownHistory.slice(0, visible).map((item) => {
                 const progressPct = Math.min(100, Math.round((item.currentTime / (item.duration || 1)) * 100));
                 const finished = isEpisodeFinished(item);
                 return (
                   <div
                     key={`${item.animeId}-${item.episodeId}`}
-                    {...pressable(`Play ${item.animeTitle}, episode ${item.episodeNumber}`, () => { hapticMedium(); onPlayHistoryItem(item); })}
+                    {...pressable(finished ? `Play the episode after ${item.animeTitle}, episode ${item.episodeNumber}` : `Play ${item.animeTitle}, episode ${item.episodeNumber}`, () => { hapticMedium(); onPlayHistoryItem(item); })}
                     className="interactive media-row"
                   >
                     <div className="media-row-thumb">
@@ -188,15 +213,15 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
                     </div>
                     <div className="media-row-text">
                       <h3>{item.animeTitle}</h3>
-                      <p className="status">Episode {item.episodeNumber} · {finished ? 'Watched' : `${progressPct}% watched`}</p>
+                      <p className="status">Episode {item.episodeNumber} · {finished ? 'Watched, plays the next one' : `${progressPct}% watched`}</p>
                     </div>
 
                     <button
                       onClick={(e) => handleRemoveItem(e, item)}
                       className="interactive glass-pill"
                       style={{
-                        width: '32px',
-                        height: '32px',
+                        width: '44px',
+                        height: '44px',
                         borderRadius: '50%',
                         display: 'flex',
                         alignItems: 'center',
@@ -212,6 +237,11 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
                   </div>
                 );
               })}
+              {shownHistory.length > visible && (
+                <button onClick={() => { hapticLight(); setVisible(n => n + PAGE); }} className="interactive glass-pill" style={{ alignSelf: 'center', minHeight: '44px', margin: '12px 0', padding: '0 20px', borderRadius: 'var(--radius-pill)', fontSize: '13px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                  Show more
+                </button>
+              )}
             </div>
           )
         ) : (

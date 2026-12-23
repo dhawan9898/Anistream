@@ -42,6 +42,10 @@ grant insert on public.app_errors to anon, authenticated;
 create or replace function public.app_errors_throttle() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
+  -- Reports say what failed, not who was watching what. The apps leave this out themselves; older
+  -- versions still in use do not.
+  new.user_id := null;
+  new.context := new.context - array['title', 'id', 'animeId', 'episode', 'episodeId', 'season'];
   if new.session_id is not null and (
     select count(*) from public.app_errors
     where session_id = new.session_id and created_at > now() - interval '1 hour'
@@ -55,6 +59,11 @@ begin
   end if;
   return new;
 end $$;
+
+-- The same for the reports already here.
+update public.app_errors
+set user_id = null, context = context - array['title', 'id', 'animeId', 'episode', 'episodeId', 'season']
+where user_id is not null or context ?| array['title', 'id', 'animeId', 'episode', 'episodeId', 'season'];
 
 drop trigger if exists app_errors_throttle on public.app_errors;
 create trigger app_errors_throttle before insert on public.app_errors

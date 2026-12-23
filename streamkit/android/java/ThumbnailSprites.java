@@ -190,7 +190,11 @@ final class ThumbnailSprites {
             java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
             byte[] chunk = new byte[8192];
             int n;
-            while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
+            while ((n = in.read(chunk)) > 0) {
+                buf.write(chunk, 0, n);
+                // A list of times is a few hundred KB; a wrong link must not fill the memory.
+                if (buf.size() > 4 * 1024 * 1024) throw new IllegalStateException("thumbnail list too large");
+            }
             return buf.toString("UTF-8");
         } finally {
             c.disconnect();
