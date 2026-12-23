@@ -6,6 +6,8 @@ import { ExoPlayerPlugin } from './plugins/exoPlayerPlugin';
 import { HomeScreen } from './pages/HomeScreen';
 import type { Genre } from './providers/catalogService';
 import { ConfirmModal } from 'streamkit/ui/ConfirmModal.tsx';
+import { UndoToast } from 'streamkit/ui/UndoToast.tsx';
+import { commitRemoval } from 'streamkit/core/undo.ts';
 import { Home as HomeIcon, Search as SearchIcon, Library, Settings as SettingsIcon, DownloadCloud, Sparkles, X } from 'lucide-react';
 import { Dock, type DockTab } from 'streamkit/ui/Dock.tsx';
 import { ScreenBoundary } from 'streamkit/ui/ErrorBoundary.tsx';
@@ -623,6 +625,8 @@ export const App: React.FC = () => {
     startTime = 0,
     options: { fresh?: boolean } = {}
   ) => {
+    // A history removal still waiting for Undo is done first, so it can't wipe what is about to play.
+    commitRemoval();
     const requestId = ++playRequestRef.current;
     lastPlayRequestRef.current = { anime, episode, mode };
     const isNative = Capacitor.isNativePlatform();
@@ -1060,6 +1064,8 @@ export const App: React.FC = () => {
         hasOverlay={animeStack.length > 0 || !!selectedGenre}
         onSelect={switchTab}
       />
+
+      {!isPlaying && !nativeOpen && <UndoToast />}
 
       {/* What's new dialog once after update */}
       {/* No connection: say so, and point at what still works. */}

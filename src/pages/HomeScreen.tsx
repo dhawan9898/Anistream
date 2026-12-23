@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useSyncExternalStore } fro
 import { ChevronDown, RefreshCw } from 'lucide-react';
 import { getTrendingAnime, refreshBrowsePages, type AnimeItem } from '../providers/aniCliCore';
 import { getWatchHistory, isEpisodeFinished, subscribeLibraryChanges, type WatchHistoryItem } from '../services/historyService';
+import { usePendingRemovalKey } from 'streamkit/ui/UndoToast.tsx';
 import { RailSection, RailSkeleton, ResumeCard } from 'streamkit/ui/Rail.tsx';
 import { clearGenrePages, DEFAULT_GENRES, getAnimeByGenre, getAnimeDetails, getGenres, type Genre } from '../providers/catalogService';
 import { blendRecommendations } from 'streamkit/core/recommend.ts';
@@ -117,6 +118,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   }, []);
 
   const [history, setHistory] = useState<WatchHistoryItem[]>([]);
+  // An entry removed in the Library stays out of Continue Watching while Undo is still offered.
+  const removing = usePendingRemovalKey();
+  const shownHistory = history.filter(h => h.animeId !== removing);
   const [trending, setTrending] = useState<AnimeItem[]>([]);
   const [loadingTrending, setLoadingTrending] = useState<boolean>(true);
   const [trendingError, setTrendingError] = useState<boolean>(false);
@@ -349,9 +353,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <HeroCarousel items={trending} onSelect={onSelectAnime} paused={paused} />
       )}
 
-      {history.length > 0 && (
+      {shownHistory.length > 0 && (
         <RailSection title="Continue Watching">
-          {history.map(item => {
+          {shownHistory.map(item => {
             const minutesLeft = Math.max(1, Math.round((item.duration - item.currentTime) / 60));
             return (
               <ResumeCard
