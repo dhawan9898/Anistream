@@ -10,7 +10,7 @@ function setup(opts: { ok?: boolean; online?: boolean } = {}) {
   const headers: Array<Record<string, string>> = [];
   let ok = opts.ok ?? true;
   configureErrorReporter({
-    app: 'anistream', url: 'https://project.supabase.test', anonKey: 'k'.repeat(40), version: '2.0.1', device: 'android (Android 17; SM-S928U1)',
+    app: 'cinestream', url: 'https://project.supabase.test', anonKey: 'k'.repeat(40), version: '2.0.1', device: 'android (Android 17; SM-S928U1)',
     storage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => { store.set(k, v); }, removeItem: k => { store.delete(k); } },
     fetchImpl: (async (_url: unknown, init?: RequestInit) => {
       if (!ok) throw new Error('offline');
@@ -39,7 +39,7 @@ test('the same error is sent once per session, later sightings are counted', asy
   await flush();
   assert.equal(sent[0].length, 2);
   assert.equal(sent[0][0].occurrences, 5);
-  assert.equal(sent[0][0].app, 'anistream');
+  assert.equal(sent[0][0].app, 'cinestream');
   assert.equal(sent[0][0].kind, 'provider');
 });
 
@@ -48,12 +48,12 @@ test('reports wait while offline and go out later, without an account', async ()
   reportError('crash', new Error('boom'));
   await flush();
   assert.equal(sent.length, 0);
-  assert.ok(store.get('anistream_error_queue')?.includes('boom'), 'kept in storage for the next start');
+  assert.ok(store.get('cinestream_error_queue')?.includes('boom'), 'kept in storage for the next start');
   setOk(true);
   await flush();
   assert.equal(sent[0][0].message, 'boom');
   assert.equal(headers[0].Authorization, `Bearer ${'k'.repeat(40)}`);
-  assert.equal(store.get('anistream_error_queue'), undefined, 'queue emptied once sent');
+  assert.equal(store.get('cinestream_error_queue'), undefined, 'queue emptied once sent');
 });
 
 test('fingerprints group variants that differ only in numbers and URLs', () => {
@@ -100,4 +100,22 @@ test('turned off in Settings: nothing is sent, and what was waiting is discarded
   reportError('error', new Error('three'));
   await flush();
   assert.deepEqual(sent[0].map(x => x.message), ['three']);
+});
+
+test('a server that never answers is given up on, and asked less and less often', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { store } = setup();
+  let asked = 0;
+  configureErrorReporter({
+    app: 'cinestream', url: 'https://project.supabase.test', anonKey: 'k'.repeat(40), version: '1', device: 'test',
+    fetchImpl: (() => { asked++; return new Promise(() => undefined); }) as unknown as typeof fetch,
+    storage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => { store.set(k, v); }, removeItem: k => { store.delete(k); } }
+  });
+  reportError('error', new Error('while away'));
+  for (let s = 0; s < 3600; s += 5) {
+    t.mock.timers.tick(5_000);
+    for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.ok(asked >= 2 && asked <= 9, `asked ${asked} times in an hour`);
+  assert.ok([...store.values()].some(v => v.includes('while away')), 'kept for later');
 });

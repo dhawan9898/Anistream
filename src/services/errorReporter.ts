@@ -48,6 +48,8 @@ const MAX_PER_SESSION = 150;
 const MAX_QUEUED = 60;
 const FLUSH_DELAY_MS = 5_000;
 const SEND_TIMEOUT_MS = 10_000;
+const RETRY_MIN_MS = 30_000;
+const RETRY_MAX_MS = 15 * 60_000;
 
 let config: ErrorReporterConfig | null = null;
 let queue: Report[] = [];
@@ -55,6 +57,7 @@ const seen = new Map<string, Report>();
 let sentThisSession = 0;
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let flushing = false;
+let retryDelay = RETRY_MIN_MS;
 const sessionId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 const QUEUE_KEY = () => `${config?.app ?? 'app'}_error_queue`;
@@ -156,11 +159,14 @@ export async function flush(keepalive = false): Promise<void> {
   if (!/^https:\/\//.test(base) || (c.anonKey ?? '').length < 20) return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   flushing = true;
+  let sent = false;
   const batch = queue.slice(0, 25);
   try {
     const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), SEND_TIMEOUT_MS);
-    const res = await (c.fetchImpl ?? fetch)(`${base}/rest/v1/app_errors`, {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Raced as well as aborted: CapacitorHttp (Android) ignores the signal.
+    const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { reject(new Error('timeout')); ctl.abort(); }, SEND_TIMEOUT_MS); });
+    const res = await Promise.race([timeout, (c.fetchImpl ?? fetch)(`${base}/rest/v1/app_errors`, {
       method: 'POST',
       headers: {
         apikey: c.anonKey!,
@@ -171,18 +177,21 @@ export async function flush(keepalive = false): Promise<void> {
       body: JSON.stringify(batch),
       signal: ctl.signal,
       keepalive
-    }).finally(() => clearTimeout(timer));
+    })]).finally(() => clearTimeout(timer));
     // Sent, or refused for good (a 4xx other than 401): either way they leave the queue,
     // so one bad report cannot block the rest forever.
     if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 401)) {
       queue = queue.slice(batch.length);
       persist();
+      sent = true;
     }
   } catch {
     // offline or the server is down: keep them for later
   } finally {
     flushing = false;
-    if (queue.length) scheduleFlush(30_000);
+    // Asks less and less often while the server is away.
+    retryDelay = sent ? RETRY_MIN_MS : Math.min(retryDelay * 2, RETRY_MAX_MS);
+    if (queue.length) scheduleFlush(retryDelay);
   }
 }
 

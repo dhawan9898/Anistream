@@ -569,3 +569,101 @@ for (const deleteFunction of [true, false]) {
     assert.deepEqual(phone.state.history, [{ id: 1, at: 1 }], 'what is on the device stays');
   });
 }
+
+// ---- the server is away
+
+/** A device that has synced before, and a server whose state can be switched. */
+async function syncedDevice() {
+  const server = fakeSupabase();
+  let away: null | (() => Promise<Response>) = null;
+  let asked = 0;
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    asked++;
+    return away ? away() : server.fetchImpl(input, init);
+  }) as typeof fetch;
+  const phone = device({ ...server, fetchImpl }, { history: [{ id: 1, at: 5 }], bookmarks: [{ id: 'a' }], preferences: { theme: 'red' } });
+  await phone.sync.signIn('a@b.c', 'right');
+  return { server, ...phone, asked: () => asked, goAway: (how: typeof away) => { away = how; } };
+}
+
+const page = '<html><body>Not here</body></html>';
+const outages: Record<string, () => Promise<Response>> = {
+  'no connection': async () => { throw new TypeError('Failed to fetch'); },
+  'a paused project': async () => new Response(JSON.stringify({ message: 'Project paused' }), { status: 540 }),
+  'an error page': async () => new Response(page, { status: 503 }),
+  'a page that is no answer at all': async () => new Response(page, { status: 200 }),
+  'a gateway that refuses': async () => new Response(page, { status: 403 }),
+  'the app\'s key no longer accepted': async () => new Response(JSON.stringify({ message: 'Invalid API key', hint: 'x' }), { status: 401 }),
+  'missing tables': async () => new Response(JSON.stringify({ code: 'PGRST205', message: "Could not find the table 'public.user_data' in the schema cache" }), { status: 404 })
+};
+
+for (const [name, how] of Object.entries(outages)) {
+  test(`server away (${name}): nothing is lost, the device stays signed in, and it catches up afterwards`, async () => {
+    const { server, sync, state, goAway } = await syncedDevice();
+    goAway(how);
+    state.history = [{ id: 2, at: 9 }, { id: 1, at: 5 }];
+    state.bookmarks = [];
+    const mine = structuredClone(state);
+    await sync.syncNow();
+    assert.deepEqual(state, mine);
+    assert.equal(sync.getStatus().user?.id, 'u1');
+    assert.equal(sync.getStatus().syncing, false);
+    assert.match(sync.getStatus().error!, /not available right now/);
+    for (const attempt of [
+      () => sync.deleteAccount('right'), () => sync.requestPasswordReset('a@b.c'), () => sync.resetPassword('a@b.c', '123456', 'longenough'),
+      () => sync.signIn('a@b.c', 'right'), () => sync.signUp('new@b.c', 'secret1'), () => sync.verifyOtp('a@b.c', '123456')
+    ]) await assert.rejects(attempt(), /not available right now/);
+    assert.equal(sync.getStatus().user?.id, 'u1', 'still signed in');
+    assert.deepEqual(state, mine);
+
+    goAway(null);
+    await sync.syncNow();
+    assert.equal(sync.getStatus().error, null);
+    assert.deepEqual(state, mine);
+    assert.deepEqual(server.rows.get('history'), [{ at: 9, id: 2 }, { at: 5, id: 1 }]);
+    assert.deepEqual(server.rows.get('bookmarks'), [], 'the removal made meanwhile counts');
+  });
+}
+
+test('the token cannot be renewed while the server is away: the device stays signed in', async () => {
+  for (const how of Object.values(outages)) {
+    const { sync, store } = expiredDevice((async () => how()) as typeof fetch);
+    await sync.syncNow();
+    assert.equal(sync.getStatus().user?.id, 'u1');
+    assert.ok(store.get('cinestream_cloud_session'));
+  }
+});
+
+test('a server that never answers does not keep the app waiting, also where requests cannot be aborted', async t => {
+  const { sync, goAway } = await syncedDevice();
+  goAway(() => new Promise(() => undefined)); // like CapacitorHttp: the abort signal does nothing
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const signingIn = assert.rejects(sync.signIn('a@b.c', 'right'), /not available right now/);
+  t.mock.timers.tick(15_000);
+  await signingIn;
+  const syncing = sync.syncNow();
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(15_000);
+  await syncing;
+  assert.equal(sync.getStatus().syncing, false);
+});
+
+test('while the server is away, saving progress does not ask it again and again, and it is asked less often', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { sync, asked, goAway } = await syncedDevice();
+  goAway(outages['no connection']);
+  await sync.syncNow();
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
+  let from = asked();
+  const playFor = async (seconds: number) => {
+    from = asked();
+    for (let s = 0; s < seconds; s += 5) { sync.schedule(); t.mock.timers.tick(5_000); await settle(); }
+    return asked() - from;
+  };
+  assert.equal(await playFor(60), 1);
+  assert.ok(await playFor(3600) <= 7);
+  goAway(null);
+  await playFor(900);
+  assert.equal(sync.getStatus().error, null, 'found by itself that the server is back');
+  assert.ok(await playFor(60) > 1, 'and syncs as usual again');
+});
