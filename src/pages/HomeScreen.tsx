@@ -4,7 +4,7 @@ import { getTrendingAnime, refreshBrowsePages, type AnimeItem } from '../provide
 import { getWatchHistory, isEpisodeFinished, subscribeLibraryChanges, type WatchHistoryItem } from '../services/historyService';
 import { usePendingRemovalKey } from 'streamkit/ui/UndoToast.tsx';
 import { RailSection, RailSkeleton, ResumeCard } from 'streamkit/ui/Rail.tsx';
-import { clearGenrePages, DEFAULT_GENRES, getAnimeByGenre, getAnimeDetails, getGenres, type Genre } from '../providers/catalogService';
+import { POPULAR, clearGenrePages, DEFAULT_GENRES, getAnimeByGenre, getAnimeDetails, getGenres, type Genre } from '../providers/catalogService';
 import { blendRecommendations } from 'streamkit/core/recommend.ts';
 import { genreAffinity, historyEngagement, strongestSeeds } from '../services/forYou';
 import { dismissedVersion, getDismissed, subscribeDismissed } from 'streamkit/core/dismissed.ts';
@@ -95,7 +95,6 @@ interface ForYou {
 interface HomeScreenProps {
   onSelectAnime: (anime: AnimeItem) => void;
   onResumeEpisode: (history: WatchHistoryItem, rect?: DOMRect) => void;
-  onOpenSearch: () => void;
   onSelectGenre: (genre: Genre) => void;
   // True while a player covers this screen.
   paused?: boolean;
@@ -104,7 +103,6 @@ interface HomeScreenProps {
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   onSelectAnime,
   onResumeEpisode,
-  onOpenSearch,
   onSelectGenre,
   paused = false
 }) => {
@@ -373,7 +371,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       )}
 
       {(loadingTrending || trending.length > 0) && (
-        <RailSection title="Popular Anime" onSeeAll={onOpenSearch}>
+        <RailSection title="Popular Anime" onSeeAll={() => { hapticLight(); onSelectGenre(POPULAR); }}>
           {loadingTrending
             ? <RailSkeleton width={TILE_W} />
             : trending.map(anime => <PosterCard key={anime.id} anime={anime} width={TILE_W} onSelect={onSelectAnime} />)}

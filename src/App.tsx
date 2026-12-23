@@ -188,6 +188,8 @@ export const App: React.FC = () => {
   };
   const openGenre = useCallback((genre: Genre) => {
     hapticLight();
+    // Remember what opened the list (not when switching category inside it), for the way back.
+    if (!selectedGenreRef.current) rememberFocus('genre');
     updateStack([]);
     setClosing([]);
     updateGenre(genre);
@@ -196,6 +198,7 @@ export const App: React.FC = () => {
     hapticLight();
     const genre = selectedGenreRef.current;
     if (!genre) return;
+    restoreFocus('genre');
     startClosing({ key: genreKey(genre), genre });
     updateGenre(null);
   };
@@ -980,7 +983,6 @@ export const App: React.FC = () => {
           <HomeScreen
             onSelectAnime={pushAnime}
             onResumeEpisode={handleOpenFromHistory}
-            onOpenSearch={() => switchTab('search')}
             onSelectGenre={openGenre}
             paused={covered || currentTab !== 'home'}
           />
