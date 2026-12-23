@@ -30,7 +30,7 @@ steps as [`ani-cli`](https://github.com/pystardust/ani-cli).
 
 ## 1. Install the APK
 
-1. Open the **[Releases page](https://github.com/dhawan9898/Anistream/releases)** and pick the latest release (**v10.1** or newer; every push to `main` publishes the next `v10.x`).
+1. Open the **[Releases page](https://github.com/dhawan9898/Anistream/releases)** and pick the latest release (releases marked **Pre-release** are betas).
 2. Under **Assets**, download **`AniStream-v<version>.apk`**.
 3. Open the file on your phone. If Android asks, enable **Install unknown apps** for your browser or file manager.
 4. Tap **Install**. If you already have AniStream, the new version installs over it and keeps your history and My List, because every release is signed with the same key.
@@ -159,7 +159,7 @@ Use the browser's device toolbar (Ctrl+Shift+M in Chrome) to preview phone and t
 
 | Trigger | Result |
 |---------|--------|
-| Push to `main` / `master` (not Markdown-only) | Builds the APK and publishes it as the **next version**: the tag is `v<major>.<next minor>` after the highest existing tag (v10.1, then v10.2, v10.3, ...), never below the base version in `package.json`. The release has the APK attached and auto-generated notes (commits since the previous release). The APK and R8 mapping are also kept as workflow artifacts. |
+| Push to `main` / `master` (not Markdown-only) | Builds the APK and publishes it as the **next version, as a beta** (a GitHub pre-release the app does not offer; send it to every user with **Actions ▸ Promote release to stable**): the tag is `v<major>.<next minor>` after the highest existing tag (v10.1, then v10.2, v10.3, ...), never below the base version in `package.json`. The release has the APK attached and auto-generated notes (commits since the previous release). The APK and R8 mapping are also kept as workflow artifacts. |
 | Push a tag `v*` (e.g. `git tag v11.0 && git push origin v11.0`) | Builds that exact version and releases it under the tag. Use this to start a new major. |
 | **Actions ▸ Build AniStream APK ▸ Run workflow** | Builds any branch. Fill in `release_tag` (e.g. `v10.5`) to also publish a release (an existing release with that tag is replaced so the tag points at the built commit). Leave it empty to only build. |
 
@@ -254,7 +254,7 @@ Network requests to the site go through a small in-memory cache (5 min for pages
 - **Haptics**: gentler vibration, with an on/off switch and Low / Medium / High intensity in Settings.
 - **Smoother tile-to-title transition** and a fix for the square card that stayed behind a tapped poster.
 - **Light theme**: the Categories overlay is readable.
-- **CI**: every push to `main` builds and publishes the next `v10.x` release.
+- **CI**: every push to `main` builds and publishes the next version as a beta.
 
 ### v10.0
 

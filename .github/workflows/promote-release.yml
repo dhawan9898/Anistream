@@ -1,0 +1,66 @@
+name: Promote release to stable
+
+# Turns a beta (pre-release) into the stable release that every phone is offered.
+# Actions > "Promote release to stable" > Run workflow. Leave the tag empty to promote the newest beta.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Beta to promote, e.g. v11.26 (empty: the newest beta)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk-refs/heads/main
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Promote
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Promote and rewrite the notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          REPO="${GITHUB_REPOSITORY}"
+          RELEASES=$(gh api "repos/${REPO}/releases?per_page=100")
+          TAG="${INPUT_TAG}"
+          if [ -z "$TAG" ]; then
+            TAG=$(echo "$RELEASES" | jq -r '[.[] | select(.prerelease and (.draft | not))] | sort_by(.created_at) | last | .tag_name // empty')
+          fi
+          if [ -z "$TAG" ]; then
+            echo "::error::No beta release to promote."
+            exit 1
+          fi
+          IS_PRE=$(echo "$RELEASES" | jq -r --arg t "$TAG" '.[] | select(.tag_name == $t) | .prerelease')
+          if [ "$IS_PRE" != "true" ]; then
+            echo "::error::${TAG} is not a beta (pre-release), or does not exist."
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+
+          # Stable phones skip the betas in between, so the notes list everything since the last stable.
+          PREV=$(gh api "repos/${REPO}/releases/latest" --jq .tag_name 2>/dev/null || true)
+          CHANGES=$(git log --no-merges --format='#### %s%n%n%b' "${PREV:+$PREV..}${TAG}" | grep -vE '^(Co-Authored-By|Claude-Session):' | cat -s)
+          {
+            echo "## AniStream v${VERSION}"
+            echo
+            echo "### What's changed${PREV:+ since ${PREV}}"
+            echo "${CHANGES:-Fixes and improvements.}"
+            echo
+            echo "### Install"
+            echo "Download **AniStream-v${VERSION}.apk** below. It updates the previous version in place and keeps your history and My List. Requires Android 8.0 or later."
+          } > release-notes.md
+
+          gh release edit "$TAG" --prerelease=false --latest --notes-file release-notes.md
+          echo "Promoted ${TAG} to stable (previous stable: ${PREV:-none})." >> "$GITHUB_STEP_SUMMARY"
