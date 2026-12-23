@@ -15,7 +15,8 @@ import { QuickPreview } from './components/QuickPreview';
 import { forgetSharedOrigins, returnSharedTransition, startSharedTransition } from 'streamkit/core/sharedTransition.ts';
 import { rememberFocus, restoreFocus } from 'streamkit/core/pageFocus.ts';
 import { handlePlaybackProgress as autoDownloadOnProgress } from './services/autoDownload';
-import { completedEpisodes, findCompletedDownload, initDownloads, sourceFromDownload, type DownloadRecord } from './services/downloadService';
+import { completedEpisodes, findCompletedDownload, findDownload, initDownloads, sourceFromDownload, subscribeDownloads, type DownloadRecord } from './services/downloadService';
+import { episodesOf, nextEpisodeIn, withinMs, type ShowEpisodes } from './services/playerEpisodes';
 import { hapticLight } from './services/hapticsService';
 import { saveSessionProgress, applyPreferredQuality, type PlaybackSession } from './services/playbackSession';
 import {
@@ -103,6 +104,16 @@ const LAST_SEEN_VERSION_KEY = 'anistream_last_seen_version';
 // localStorage can throw (blocked or full storage); the "What's new" check must not take the app down.
 const readLocal = (key: string): string | null => { try { return localStorage.getItem(key); } catch { return null; } };
 const writeLocal = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* not remembered */ } };
+
+// How long "next episode" waits for a show's episode list, and how long an episode that is already
+// on the phone does before it plays with just the saved episodes in the list.
+const EPISODE_LIST_WAIT_MS = 6000;
+const SAVED_COPY_LIST_WAIT_MS = 800;
+/** The finished download of this episode in this audio. */
+const savedCopy = (animeId: string, episodeId: string, mode: 'sub' | 'dub'): DownloadRecord | undefined => {
+  const found = findCompletedDownload(animeId, episodeId, mode);
+  return found?.mode === mode ? found : undefined;
+};
 const genreKey = (genre: Genre) => `genre-${genre.slug}`;
 
 export const App: React.FC = () => {
@@ -262,8 +273,8 @@ export const App: React.FC = () => {
   // The latest play request, kept even when it failed before a stream existed (so Retry can repeat it).
   const lastPlayRequestRef = useRef<{ anime: AnimeItem; episode: EpisodeItem; mode: 'sub' | 'dub' } | null>(null);
   nowPlayingRef.current = nowPlaying;
-  // The episode list the native player was last given, for "download the next episodes".
-  const playingEpisodesRef = useRef<EpisodeItem[]>([]);
+  // The episode list the native player was last given (it shows and counts by this one), and its show.
+  const playerListRef = useRef<ShowEpisodes | null>(null);
   const [streamErrorMessage, setStreamErrorMessage] = useState<string | null>(null);
   // Bumped on every play request and whenever the native player is closed,
   // so a slow stream resolution that finishes after the user moved on (or
@@ -366,19 +377,19 @@ export const App: React.FC = () => {
   playingModeRef.current = playingMode;
   episodeListRef.current = episodeList;
 
-  // Real next-episode lookup shared by the manual "Next" button, the native
-  // player's next-episode card, and the hasNextEpisode flag - undefined
-  // means "we don't actually know of one", which the caller must respect
-  // rather than fabricate an episode number/id that may not exist or use
-  // the wrong id scheme.
-  const findNextEpisode = (current: EpisodeItem | null, list: EpisodeItem[]): EpisodeItem | undefined => {
-    if (!current || !list || list.length === 0) return undefined;
-    let idx = list.findIndex(e => e.id === current.id);
-    if (idx === -1 && current.number) {
-      idx = list.findIndex(e => String(e.number) === String(current.number));
-    }
-    if (idx === -1 || idx + 1 >= list.length) return undefined;
-    return list[idx + 1];
+  // Every episode of a show: the list already loaded for it, else fetched, else (offline) the saved
+  // episodes. Never the list of the show played before.
+  const showEpisodes = async (anime: AnimeItem, mode: 'sub' | 'dub'): Promise<EpisodeItem[]> => {
+    if (loadedEpisodeListAnimeId.current === anime.id && episodeListRef.current.length > 0) return episodeListRef.current;
+    const list = await withinMs(getEpisodes(anime.id || anime.title), EPISODE_LIST_WAIT_MS);
+    if (!list || list.length === 0) return completedEpisodes(anime.id, mode);
+    if (playingAnimeRef.current?.id === anime.id) commitEpisodeList(anime.id, list);
+    return list;
+  };
+  const commitEpisodeList = (animeId: string, list: EpisodeItem[]) => {
+    loadedEpisodeListAnimeId.current = animeId;
+    episodeListRef.current = list;
+    setEpisodeList(list);
   };
 
   // The native ExoPlayer's Sub/Dub button and "Next Episode" card can't
@@ -422,9 +433,10 @@ export const App: React.FC = () => {
     // nowPlaying) and prefetch the one after it.
     const nextStartedHandle = ExoPlayerPlugin.addListener('nextEpisodeStarted', ({ episode: number, mode }) => {
       const anime = playingAnimeRef.current;
-      const list = episodeListRef.current;
+      if (!anime) return;
+      const list = [episodesOf(playerListRef.current, anime.id), episodeListRef.current].find(l => l.some(e => e.number === number)) ?? [];
       const episode = list.find(e => e.number === number);
-      if (!anime || !episode) return; // already playing natively; nothing to sync
+      if (!episode) return; // already playing natively; nothing to sync
       const requestId = ++playRequestRef.current; // supersede anything in flight
       const prefetched = prefetchedNextRef.current;
       prefetchedNextRef.current = null;
@@ -448,21 +460,12 @@ export const App: React.FC = () => {
     });
     const nextEpHandle = ExoPlayerPlugin.addListener('nextEpisodeRequested', async ({ episode: currentNumber }) => {
       const anime = playingAnimeRef.current;
-      let list = episodeListRef.current;
-      if ((!list || list.length === 0) && anime) {
-        try {
-          list = await getEpisodes(anime.id || anime.title);
-          episodeListRef.current = list;
-          setEpisodeList(list);
-        } catch {
-          // ignore
-        }
-      }
-      // By the number the player was showing first (it is the authority on
-      // what is on screen), then by the episode JS thinks is playing.
-      const byNumber = list.findIndex(e => e.number === currentNumber);
-      const next = (byNumber >= 0 ? list[byNumber + 1] : undefined)
-        ?? findNextEpisode(playingEpisodeRef.current, list);
+      const requestId = playRequestRef.current;
+      // The number the player was showing is the authority on what is on screen, and the list it was
+      // given on what follows; the show's own list covers a player that was started without one.
+      const next = anime && (nextEpisodeIn(episodesOf(playerListRef.current, anime.id), { number: currentNumber })
+        ?? nextEpisodeIn(await showEpisodes(anime, playingModeRef.current), { number: currentNumber }));
+      if (requestId !== playRequestRef.current) return; // closed, or something else picked, while the list loaded
       if (!anime || !next) {
         failInPlayer("Couldn't find the next episode. Go back and pick it from the list.");
         return;
@@ -471,17 +474,10 @@ export const App: React.FC = () => {
     });
     const episodeSelectedHandle = ExoPlayerPlugin.addListener('episodeSelected', async ({ selectedNumber }) => {
       const anime = playingAnimeRef.current;
-      let list = episodeListRef.current;
-      if ((!list || list.length === 0) && anime) {
-        try {
-          list = await getEpisodes(anime.id || anime.title);
-          episodeListRef.current = list;
-          setEpisodeList(list);
-        } catch {
-          // ignore
-        }
-      }
-      const selected = list.find(e => e.number === selectedNumber);
+      const requestId = playRequestRef.current;
+      const find = (list: EpisodeItem[]) => list.find(e => e.number === selectedNumber);
+      const selected = anime && (find(episodesOf(playerListRef.current, anime.id)) ?? find(await showEpisodes(anime, playingModeRef.current)));
+      if (requestId !== playRequestRef.current) return;
       if (!anime || !selected) {
         failInPlayer(`Couldn't load episode ${selectedNumber}. Go back and pick it from the list.`);
         return;
@@ -522,7 +518,7 @@ export const App: React.FC = () => {
       if (!session || durationMs <= 0) return;
       if (episode !== session.episode.number || (mode && mode !== session.mode)) return;
       saveSessionProgress(session, positionMs / 1000, durationMs / 1000);
-      void autoDownloadOnProgress(session.anime, session.episode, session.mode, playingEpisodesRef.current, positionMs / 1000, durationMs / 1000);
+      void autoDownloadOnProgress(session.anime, session.episode, session.mode, episodesOf(playerListRef.current, session.anime.id), positionMs / 1000, durationMs / 1000);
     });
     return () => {
       modeHandle.then(h => h.remove());
@@ -547,7 +543,7 @@ export const App: React.FC = () => {
     startTime: number,
     prefs: UserPreferences
   ) => {
-    playingEpisodesRef.current = episodes;
+    playerListRef.current = { animeId: anime.id, episodes };
     return {
     url: source.streamUrl,
     title: anime.title,
@@ -566,7 +562,10 @@ export const App: React.FC = () => {
         synopsis: info?.synopsis,
         // The same picture the title page shows: the episode still, else the show's banner or poster
         // (the player's episode list showed empty grey boxes while the stills were still loading).
-        thumbnail: info?.thumbnail || anime.banner || anime.poster || undefined
+        thumbnail: info?.thumbnail || anime.banner || anime.poster || undefined,
+        // The audio this episode is downloaded in: the player then asks for it here instead of
+        // looking a stream up itself.
+        saved: (['sub', 'dub'] as const).filter(m => findDownload(anime.id, e.id, m)?.state === 'completed').join(',') || undefined
       };
     }),
     isFallback: source.isFallback,
@@ -597,11 +596,13 @@ export const App: React.FC = () => {
     episodes: EpisodeItem[],
     requestId: number
   ) => {
-    const next = findNextEpisode(current, episodes);
+    const next = nextEpisodeIn(episodes, current);
     if (!next) return;
     try {
       const prefs = prefsRef.current;
-      const source = applyPreferredQuality(await resolveStream(anime, next, mode), prefs);
+      const saved = savedCopy(anime.id, next.id, mode);
+      if (!saved && navigator.onLine === false) return;
+      const source = saved ? sourceFromDownload(saved) : applyPreferredQuality(await resolveStream(anime, next, mode), prefs);
       // Moved on meanwhile, or nothing real to hand over.
       if (requestId !== playRequestRef.current || source.isFallback) return;
       prefetchedNextRef.current = { animeId: anime.id, episode: next, mode, source };
@@ -614,6 +615,21 @@ export const App: React.FC = () => {
       console.warn('[App] next-episode prefetch failed (player will ask when needed):', err);
     }
   };
+
+  // The next episode finished downloading while this one plays (auto-download): hand the player the
+  // saved copy in place of the stream it was given.
+  const refreshPrefetchRef = useRef<() => void>(() => undefined);
+  refreshPrefetchRef.current = () => {
+    const session = nowPlayingRef.current;
+    if (!session || !nativeOpen) return;
+    const list = episodesOf(playerListRef.current, session.anime.id);
+    const next = nextEpisodeIn(list, session.episode);
+    if (!next || !savedCopy(session.anime.id, next.id, session.mode)) return;
+    const given = prefetchedNextRef.current;
+    if (given && given.episode.id === next.id && given.mode === session.mode && given.source.quality === 'Offline') return;
+    void prefetchNext(session.anime, session.episode, session.mode, list, playRequestRef.current);
+  };
+  useEffect(() => subscribeDownloads(() => refreshPrefetchRef.current()), []);
 
   // Play an episode
   const handlePlayEpisode = async (
@@ -655,18 +671,22 @@ export const App: React.FC = () => {
     // Never throws today, but this runs before the try below: a rejection here used to leave the
     // loading bar (or the native player's spinner) up for good.
     await initDownloads().catch(err => console.warn('[App] downloads unavailable:', err));
-    const found = options.fresh ? undefined : findCompletedDownload(anime.id, episode.id, mode);
-    const download = found && found.mode === mode ? found : undefined;
+    const download = options.fresh ? undefined : savedCopy(anime.id, episode.id, mode);
+    const offline = navigator.onLine === false;
 
-    const needsEpisodeList = !download && loadedEpisodeListAnimeId.current !== anime.id;
-    const episodeListPromise = needsEpisodeList
+    const needsEpisodeList = loadedEpisodeListAnimeId.current !== anime.id;
+    const fetchEpisodeList = () => getEpisodes(anime.id || anime.title).catch(err => {
+      console.warn('[App] episode list unavailable, playing without it:', err);
+      return null;
+    });
+    const episodeListPromise: Promise<EpisodeItem[] | null> = !needsEpisodeList
+      ? Promise.resolve(episodeListRef.current)
       // The list only powers next/episode picker - if it fails, still play
       // the episode that was asked for (and retry the list next time).
-      ? getEpisodes(anime.id || anime.title).catch(err => {
-          console.warn('[App] episode list unavailable, playing without it:', err);
-          return null;
-        })
-      : Promise.resolve(episodeListRef.current);
+      : !download ? fetchEpisodeList()
+      // A saved copy starts at once: online it gives the full list a moment, offline there is none to wait for.
+      : offline ? Promise.resolve(null)
+      : withinMs(fetchEpisodeList(), SAVED_COPY_LIST_WAIT_MS);
 
     // Titles, descriptions and thumbnails for the native player's episode list.
     // Warmed while the stream resolves (it only needs the list), not after
@@ -680,7 +700,7 @@ export const App: React.FC = () => {
     try {
       const [rawSource, resolvedEpisodeList, prefs] = await Promise.all([
         download ? Promise.resolve(sourceFromDownload(download)) : resolveStream(anime, episode, mode, { fresh: options.fresh }),
-        download ? Promise.resolve(completedEpisodes(anime.id, mode)) : episodeListPromise,
+        episodeListPromise,
         getUserPreferences()
       ]);
       prefsRef.current = prefs;
@@ -688,12 +708,14 @@ export const App: React.FC = () => {
       // The user picked something else meanwhile, or closed the player.
       if (requestId !== playRequestRef.current) return;
 
-      const episodesForPlayer = resolvedEpisodeList ?? [];
       if (needsEpisodeList) {
-        setEpisodeList(episodesForPlayer);
-        episodeListRef.current = episodesForPlayer;
-        loadedEpisodeListAnimeId.current = resolvedEpisodeList ? anime.id : null;
+        commitEpisodeList(anime.id, resolvedEpisodeList ?? []);
+        if (!resolvedEpisodeList) loadedEpisodeListAnimeId.current = null;
       }
+      // Offline the player lists what can be played: the saved episodes.
+      const episodesForPlayer = download && (offline || !resolvedEpisodeList?.length)
+        ? completedEpisodes(anime.id, mode)
+        : resolvedEpisodeList ?? [];
 
       // Already running since the list arrived; capped at its own short wait.
       await episodeInfoWarm;
@@ -710,7 +732,7 @@ export const App: React.FC = () => {
           await ExoPlayerPlugin.play(nativePlayOptions(anime, episode, mode, source, episodesForPlayer, startTime, prefs));
           // Resolve the following episode now and hand it to the player
           // (see prefetchNext).
-          if (!source.isFallback && !download) prefetchNext(anime, episode, mode, episodesForPlayer, requestId);
+          if (!source.isFallback) prefetchNext(anime, episode, mode, episodesForPlayer, requestId);
         } catch (e) {
           console.warn("[App] ExoPlayer plugin call failed:", e);
           // The native player is already open on its loading screen: report
@@ -754,13 +776,24 @@ export const App: React.FC = () => {
   };
 
   // Library: play that very episode, continuing where it was left.
-  const handlePlayFromHistory = (item: WatchHistoryItem) => {
-    handlePlayEpisode(
-      { id: item.animeId, title: item.animeTitle, poster: item.poster, type: 'TV' },
-      { id: item.episodeId, number: item.episodeNumber, title: `Episode ${item.episodeNumber}` },
-      item.mode,
-      isEpisodeFinished(item) ? 0 : item.currentTime
-    );
+  // A finished episode goes on to the next one (and plays again when it is the last).
+  const handlePlayFromHistory = async (item: WatchHistoryItem) => {
+    const anime: AnimeItem = { id: item.animeId, title: item.animeTitle, poster: item.poster, type: 'TV' };
+    const watched: EpisodeItem = { id: item.episodeId, number: item.episodeNumber, title: `Episode ${item.episodeNumber}` };
+    if (!isEpisodeFinished(item)) {
+      handlePlayEpisode(anime, watched, item.mode, item.currentTime);
+      return;
+    }
+    const requestId = ++playRequestRef.current;
+    setStreamLoading(true);
+    // The player opens on the tap, not once the list is there.
+    if (Capacitor.isNativePlatform()) {
+      setNativeOpen(true);
+      ExoPlayerPlugin.open({ title: anime.title, episode: watched.number, mode: item.mode }).catch(() => undefined);
+    }
+    const next = nextEpisodeIn(await showEpisodes(anime, item.mode), watched);
+    if (requestId !== playRequestRef.current) return; // something else was picked meanwhile
+    handlePlayEpisode(anime, next ?? watched, item.mode, 0);
   };
 
   // Library > Downloads: play the saved copy (handlePlayEpisode finds it).
@@ -792,12 +825,12 @@ export const App: React.FC = () => {
   // the autoplay preference, which only governs auto-advance on onEnded.
   const handleNextEpisode = () => {
     if (!playingEpisode || !playingAnime) return;
-    const next = findNextEpisode(playingEpisode, episodeList);
+    const next = nextEpisodeIn(episodeList, playingEpisode);
     if (!next) return;
     handlePlayEpisode(playingAnime, next, playingMode, 0);
   };
 
-  const hasNextEpisode = findNextEpisode(playingEpisode, episodeList) !== undefined;
+  const hasNextEpisode = nextEpisodeIn(episodeList, playingEpisode) !== undefined;
 
   // ---- Android back gesture / button ----
   // Screens are in-memory state, not URLs. MainActivity asks the web layer
