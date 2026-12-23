@@ -22,8 +22,9 @@ import {
 } from '../services/historyService';
 import { getEpisodeInfo, getEpisodeSynopsis, type EpisodeInfo } from '../providers/episodeInfoService';
 import { getStoryArcs, type StoryArc } from '../providers/arcService';
+import { getWatchServices, sameService, SERVICE_KIND, type WatchServices } from '../providers/watchServices.ts';
 import { LONG_RUNNING_EPISODES } from '../providers/seasonService';
-import { getAnimeDetails, hasDub, resolveAnime, type AnimeDetails } from '../providers/catalogService';
+import { getAnimeDetails, getOfficialSources, hasDub, resolveAnime, type AnimeDetails } from '../providers/catalogService';
 import { PosterCard } from '../components/PosterCard';
 import { DownloadButton } from '../components/DownloadButton';
 import { pressable } from '../components/pressable';
@@ -74,6 +75,18 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
   // null = not picked by the user yet; see autoRange below.
   const [pickedRange, setActiveRange] = useState<number | null>(null);
   const [details, setDetails] = useState<AnimeDetails | null>(null);
+  // Official links and services arrive on their own, before the details.
+  const [earlyOfficial, setEarlyOfficial] = useState<OfficialSource[]>([]);
+  const [services, setServices] = useState<WatchServices | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    getOfficialSources(anime).then(found => { if (!cancelled) setEarlyOfficial(found); }).catch(() => undefined);
+    getWatchServices(anime).then(found => { if (!cancelled) setServices(found); }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [anime]);
+  const official = (details?.official?.length ? details.official : earlyOfficial).slice(0, 10);
+  // A service AniList links to directly is not repeated.
+  const otherServices = (services?.services ?? []).filter(s => !official.some(o => sameService(o.name, s.name))).slice(0, 8);
   // The official YouTube upload or playlist being watched.
   const [watching, setWatching] = useState<OfficialSource | null>(null);
   const closeWatching = useCallback(() => setWatching(null), []);
@@ -460,12 +473,12 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
           </>
         )}
 
-        {!!details?.official?.length && (
+        {(official.length > 0 || otherServices.length > 0) && (
           // Licensed services. YouTube plays here, in its own player; the others open their app or site.
           <section className="detail-official" aria-label="Watch officially">
             <h2>Watch officially</h2>
             <div>
-              {details.official.slice(0, 10).map(s => {
+              {official.map(s => {
                 const label = <span>{s.name}{s.note && <small>{s.note}</small>}</span>;
                 return s.youTube ? (
                   <button key={s.url} onClick={() => { hapticMedium(); setWatching(s); }} className="interactive">
@@ -477,10 +490,16 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
                   </a>
                 );
               })}
+              {otherServices.map(s => (
+                <a key={s.name} href={services!.link} target="_blank" rel="noopener noreferrer" className="interactive">
+                  <ExternalLink size={14} aria-hidden="true" /><span>{s.name}<small>{SERVICE_KIND[s.kind]}</small></span>
+                </a>
+              ))}
             </div>
             <p>
-              Some may not be available in your country.
-              {details.official.some(s => s.youTube) && <> YouTube videos: <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer" style={{ color: 'inherit' }}>YouTube Terms</a>.</>}
+              {official.length > 0 && 'Some may not be available in your country.'}
+              {otherServices.length > 0 && ' Services in your country: TMDB, with data from JustWatch.'}
+              {official.some(s => s.youTube) && <> YouTube videos: <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer" style={{ color: 'inherit' }}>YouTube Terms</a>.</>}
             </p>
           </section>
         )}
