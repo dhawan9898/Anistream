@@ -26,18 +26,30 @@ interface HistoryScreenProps {
   onPlayDownload: (record: DownloadRecord) => void;
   // Empty lists offer a way to fill them: Home.
   onBrowse?: () => void;
+  // Goes up each time Downloads should be shown.
+  showDownloads?: number;
 }
+
+// Titles shown at first, and added by each "Show more".
+const PAGE = 60;
 
 export const HistoryScreen: React.FC<HistoryScreenProps> = ({
   active,
   onPlayHistoryItem,
   onSelectAnime,
   onPlayDownload,
-  onBrowse
+  onBrowse,
+  showDownloads = 0
 }) => {
   const downloads = useDownloads();
   const downloadedCount = downloads.filter(d => d.state === 'completed').length;
   const [activeTab, setActiveTab] = useState<'history' | 'bookmarks' | 'downloads'>('history');
+  const [shownFor, setShownFor] = useState(0);
+  if (showDownloads !== shownFor) {
+    setShownFor(showDownloads);
+    setActiveTab('downloads');
+  }
+  const [visible, setVisible] = useState(PAGE);
   const [historyList, setHistoryList] = useState<WatchHistoryItem[]>([]);
   const [bookmarkedAnime, setBookmarkedAnime] = useState<AnimeItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -172,7 +184,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
             />
           ) : (
             <div className="tab-panel" style={{ display: 'flex', flexDirection: 'column' }}>
-              {historyList.map((item) => {
+              {historyList.slice(0, visible).map((item) => {
                 const progressPct = Math.min(100, Math.round((item.currentTime / (item.duration || 1)) * 100));
                 const finished = isEpisodeFinished(item);
                 return (
@@ -212,6 +224,11 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
                   </div>
                 );
               })}
+              {historyList.length > visible && (
+                <button onClick={() => { hapticLight(); setVisible(n => n + PAGE); }} className="interactive glass-pill" style={{ alignSelf: 'center', minHeight: '44px', margin: '12px 0', padding: '0 20px', borderRadius: 'var(--radius-pill)', fontSize: '13px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                  Show more
+                </button>
+              )}
             </div>
           )
         ) : (

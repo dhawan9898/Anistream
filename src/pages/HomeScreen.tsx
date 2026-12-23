@@ -351,7 +351,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
       {history.length > 0 && (
         <RailSection title="Continue Watching">
-          {history.map(item => {
+          {history.slice(0, 30).map(item => {
             const minutesLeft = Math.max(1, Math.round((item.duration - item.currentTime) / 60));
             return (
               <ResumeCard

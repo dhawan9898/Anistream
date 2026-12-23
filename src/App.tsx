@@ -32,6 +32,7 @@ import { useDialogFocus } from 'streamkit/ui/useDialogFocus.ts';
 import {
   getUserPreferences,
   saveUserPreferences,
+  subscribeLibraryChanges,
   setPlaybackActive,
   isEpisodeFinished,
   DEFAULT_PREFERENCES,
@@ -46,6 +47,7 @@ import { markOnboardingDone, onboardingDone, setPickedGenres } from 'streamkit/c
 import { PICKED_GENRES_KEY } from './services/suggestionPrefs';
 import { DEFAULT_GENRES } from './providers/catalogService';
 import { OfflineBanner } from 'streamkit/ui/OfflineBanner.tsx';
+import { StorageAlert } from 'streamkit/ui/StorageAlert.tsx';
 import { CrossApp } from './plugins/crossAppPlugin';
 
 // Genres offered on first launch (the ones with home rails and broad catalogues).
@@ -316,6 +318,8 @@ export const App: React.FC = () => {
     }).catch(() => undefined);
     return () => { cancelled = true; };
   }, []);
+  // Counts requests to open Library on its Downloads section.
+  const [showDownloads, setShowDownloads] = useState(0);
   const [whatsNewNotes, setWhatsNewNotes] = useState<string | null>(null);
   const currentVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '10.15.0';
 
@@ -346,7 +350,10 @@ export const App: React.FC = () => {
     saveUserPreferences(partial);
   }, []);
   useEffect(() => {
-    getUserPreferences().then(p => { prefsRef.current = p; });
+    const load = () => { void getUserPreferences().then(p => { prefsRef.current = p; }); };
+    load();
+    // They can also change in Settings or on another device.
+    return subscribeLibraryChanges(load);
   }, []);
 
   // The real episode list for whichever anime is currently playing - used to
@@ -994,6 +1001,7 @@ export const App: React.FC = () => {
             onPlayDownload={handlePlayDownload}
             onSelectAnime={pushAnime}
             onBrowse={() => switchTab('home')}
+            showDownloads={showDownloads}
           />
         ))}
         {tabPane('settings', (
@@ -1064,6 +1072,8 @@ export const App: React.FC = () => {
       {/* What's new dialog once after update */}
       {/* No connection: say so, and point at what still works. */}
       {!isPlaying && !nativeOpen && <OfflineBanner onOpenDownloads={() => switchTab('library')} />}
+      {/* The phone is full: downloads are what takes the room. */}
+      {!isPlaying && !nativeOpen && <StorageAlert onFreeSpace={() => { setShowDownloads(n => n + 1); switchTab('library'); }} />}
 
       <GenreOnboarding
         open={askGenres && !showWhatsNew}

@@ -18,11 +18,11 @@ const watch = (animeId: string, ep: string, over: Partial<WatchHistoryItem> = {}
 });
 const anime = (id: string): AnimeItem => ({ id, title: id.toUpperCase(), poster: 'https://p/' + id, path: '/' + id } as AnimeItem);
 
-test('history keeps one entry per title, newest first, capped at 30', async () => {
-  for (let i = 1; i <= 35; i++) await saveWatchProgress(watch(`a${i}`, '1'));
+test('history keeps one entry per title, newest first, capped at 1000', async () => {
+  for (let i = 1; i <= 1005; i++) await saveWatchProgress(watch(`a${i}`, '1'));
   await saveWatchProgress(watch('a10', '2'));
   const list = await getWatchHistory();
-  assert.equal(list.length, 30);
+  assert.equal(list.length, 1000);
   assert.equal(list[0].animeId, 'a10');
   assert.equal(list[0].episodeId, '2');
   assert.equal(list.filter(h => h.animeId === 'a10').length, 1);
@@ -139,4 +139,18 @@ test('importing rejects other apps\' files and junk, and drops invalid entries',
   const p = await getUserPreferences();
   assert.equal(p.defaultMode, 'sub');
   assert.equal(p.autoDownloadNext, 5);
+});
+
+test('restoring an older backup keeps what was watched and saved since', async () => {
+  await saveWatchProgress(watch('x', '1', { updatedAt: 1 }));
+  await toggleBookmark(anime('x'));
+  const backup = await exportBackup();
+  await toggleBookmark(anime('x'));
+  await toggleBookmark(anime('y'));
+  await saveWatchProgress(watch('y', '1', { updatedAt: 2 }));
+  await saveWatchProgress(watch('x', '2', { updatedAt: 3 }));
+  await importBackup(backup);
+  assert.deepEqual((await getWatchHistory()).map(h => `${h.animeId}:${h.episodeId}`), ['x:2', 'y:1']);
+  assert.equal((await getEpisodeLog()).length, 3);
+  assert.deepEqual((await getBookmarks()).map(b => b.id).sort(), ['x', 'y']);
 });
