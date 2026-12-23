@@ -60,6 +60,7 @@ Tap any poster to open its title page:
 - **Episodes**: long series are paged in ranges of 50, and the page opens on the range holding your current episode.
 - **Collection**: other seasons, parts and movies of the same franchise.
 - **More Like This**: similar titles. AniList recommendations come first, then titles that share the most genres.
+- **Watch officially**: licensed services that carry the title (AniList streaming links). Series on licensors' YouTube channels play in the app, in YouTube's own player; other services open in their own app or site (`services/officialSources.ts`).
 
 ---
 

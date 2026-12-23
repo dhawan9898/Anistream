@@ -18,3 +18,10 @@ test('a complete load is taken as it is, empty rails included', () => {
   const fresh: LoadedDetails = { genres: [], collection: [], seasons: [], suggestions: [], complete: true };
   assert.equal(fillFromSaved(fresh, saved), fresh);
 });
+
+test('official links survive a visit without AniList, but a title that lost them shows none', () => {
+  const official = [{ name: 'Crunchyroll', url: 'https://www.crunchyroll.com/x' }];
+  const fresh: LoadedDetails = { genres: [], collection: [], seasons: [], suggestions: [], complete: false };
+  assert.deepEqual(fillFromSaved(fresh, { ...saved, official }).official, official);
+  assert.deepEqual(fillFromSaved({ ...fresh, official: [] }, { ...saved, official }).official, []);
+});
