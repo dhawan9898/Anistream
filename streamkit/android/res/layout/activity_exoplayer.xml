@@ -22,13 +22,6 @@
         app:surface_type="texture_view"
         app:resize_mode="fit" />
 
-    <!-- CineStream only: a page that has to stay open to play (ExoPlayerActivity). -->
-    <FrameLayout
-        android:id="@+id/embed_web_container"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:visibility="gone" />
-
     <!-- Before the first picture: the title's own artwork and its name. -->
     <FrameLayout
         android:id="@+id/loading_layer"
