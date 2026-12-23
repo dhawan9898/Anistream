@@ -6,6 +6,9 @@ import { ExoPlayerPlugin } from './plugins/exoPlayerPlugin';
 import { HomeScreen } from './pages/HomeScreen';
 import type { Genre } from './providers/catalogService';
 import { ConfirmModal } from 'streamkit/ui/ConfirmModal.tsx';
+import { UndoToast } from 'streamkit/ui/UndoToast.tsx';
+import { commitRemoval } from 'streamkit/core/undo.ts';
+import { userFacingNotes } from './services/releaseNotes.ts';
 import { Home as HomeIcon, Search as SearchIcon, Library, Settings as SettingsIcon, DownloadCloud, Sparkles, X } from 'lucide-react';
 import { Dock, type DockTab } from 'streamkit/ui/Dock.tsx';
 import { ScreenBoundary } from 'streamkit/ui/ErrorBoundary.tsx';
@@ -196,6 +199,8 @@ export const App: React.FC = () => {
   };
   const openGenre = useCallback((genre: Genre) => {
     hapticLight();
+    // Remember what opened the list (not when switching category inside it), for the way back.
+    if (!selectedGenreRef.current) rememberFocus('genre');
     updateStack([]);
     setClosing([]);
     updateGenre(genre);
@@ -204,6 +209,7 @@ export const App: React.FC = () => {
     hapticLight();
     const genre = selectedGenreRef.current;
     if (!genre) return;
+    restoreFocus('genre');
     startClosing({ key: genreKey(genre), genre });
     updateGenre(null);
   };
@@ -344,6 +350,7 @@ export const App: React.FC = () => {
     }
   }, [currentVersion]);
 
+  const whatsNew = userFacingNotes(whatsNewNotes);
   const dismissWhatsNew = () => {
     writeLocal(LAST_SEEN_VERSION_KEY, currentVersion);
     setShowWhatsNew(false);
@@ -639,6 +646,8 @@ export const App: React.FC = () => {
     startTime = 0,
     options: { fresh?: boolean } = {}
   ) => {
+    // A history removal still waiting for Undo is done first, so it can't wipe what is about to play.
+    commitRemoval();
     const requestId = ++playRequestRef.current;
     lastPlayRequestRef.current = { anime, episode, mode };
     const isNative = Capacitor.isNativePlatform();
@@ -1007,7 +1016,6 @@ export const App: React.FC = () => {
           <HomeScreen
             onSelectAnime={pushAnime}
             onResumeEpisode={handleOpenFromHistory}
-            onOpenSearch={() => switchTab('search')}
             onSelectGenre={openGenre}
             paused={covered || currentTab !== 'home'}
           />
@@ -1094,6 +1102,8 @@ export const App: React.FC = () => {
         onSelect={switchTab}
       />
 
+      {!isPlaying && !nativeOpen && <UndoToast />}
+
       {/* What's new dialog once after update */}
       {/* No connection: say so, and point at what still works. */}
       {!isPlaying && !nativeOpen && <OfflineBanner onOpenDownloads={() => switchTab('library')} />}
@@ -1124,9 +1134,14 @@ export const App: React.FC = () => {
                 What's New in v{currentVersion}
               </h3>
             </div>
-            <p style={{ fontSize: '13px', color: 'var(--text-secondary)', lineHeight: 1.5, marginBottom: '18px', whiteSpace: 'pre-wrap', maxHeight: '45vh', overflowY: 'auto', userSelect: 'text' }}>
-                {whatsNewNotes ?? 'This version includes fixes and improvements.'}
-            </p>
+            {whatsNew.items.length > 0 ? (
+              <ul className="whats-new-list">
+                {whatsNew.items.map(item => <li key={item}>{item}</li>)}
+                {whatsNew.more > 0 && <li className="whats-new-more">…and {whatsNew.more} more {whatsNew.more === 1 ? 'change' : 'changes'}</li>}
+              </ul>
+            ) : (
+              <p className="whats-new-list whats-new-empty">This version includes fixes and improvements.</p>
+            )}
             <button
               onClick={dismissWhatsNew}
               data-autofocus

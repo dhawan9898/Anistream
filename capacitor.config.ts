@@ -4,6 +4,8 @@ const config: CapacitorConfig = {
   appId: 'com.anicli.stream',
   appName: 'AniStream',
   webDir: 'dist',
+  // Pinch to zoom the screens (the video player is native and unaffected).
+  zoomEnabled: true,
   server: {
     androidScheme: 'https',
     cleartext: true

@@ -284,6 +284,9 @@ export async function findGenre(name: string): Promise<Genre | undefined> {
     || DEFAULT_GENRES.find(g => g.slug === slug);
 }
 
+/** "See all" on Popular Anime: every title by AniList popularity, paged like a genre. */
+export const POPULAR: Genre = { slug: 'popular', name: 'Popular Anime', path: 'popular' };
+
 const genrePageCache = new Map<string, Promise<GenrePage>>();
 
 /** Pull to refresh: genre listings load again (with refreshBrowsePages for the pages under them). */
@@ -311,7 +314,8 @@ export function getAnimeByGenre(genre: Genre, page = 1, nextPath?: string): Prom
 async function loadGenrePage(genre: Genre, page: number, nextPath?: string): Promise<GenrePage> {
   // Page 1 always tries the site; later pages come from the site only when
   // it linked them (otherwise the listing is AniList's, paged by number).
-  if (page === 1 || nextPath) {
+  // Popular has no page on the site: it is AniList's list from the start.
+  if (genre.slug !== POPULAR.slug && (page === 1 || nextPath)) {
     try {
       const pagePath = page === 1 ? genre.path : nextPath!;
       const html = await fetchSiteHtml(pagePath);
@@ -329,7 +333,7 @@ async function loadGenrePage(genre: Genre, page: number, nextPath?: string): Pro
     if (page > 1) throw new Error(`Genre page ${page} of ${genre.name} didn't load`);
   }
 
-  const filter = anilistFilterFor(genre);
+  const filter = genre.slug === POPULAR.slug ? {} : anilistFilterFor(genre);
   if (!filter) return { items: [], hasMore: false };
   try {
     const data = await anilist(`query ($page: Int, $genre: String, $tag: String) {

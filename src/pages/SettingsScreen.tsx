@@ -1,5 +1,5 @@
 // SettingsScreen.tsx - Laid out like CineStream's and Mangapill's: Appearance, Playback, Downloads,
-// Haptic Feedback, Data, About (with updates).
+// Haptic Feedback, Data, About (with updates), then the diagnostic blocks under Advanced.
 import React, { useEffect, useState, useRef } from 'react';
 import {
   PlayCircle, SkipForward, Rewind, Captions,
@@ -10,7 +10,7 @@ import { getReduceMotion, setReduceMotion } from 'streamkit/core/motion.ts';
 import { clearDismissed, getDismissed } from 'streamkit/core/dismissed.ts';
 import { NOT_INTERESTED_KEY } from '../services/suggestionPrefs';
 import { checkForUpdate, installUpdate, openUpdate } from '../services/updateService';
-import { SettingsSection, SettingsRow, ChoiceRow, Switch, RowValue, SettingsNote, UpdateRows } from 'streamkit/ui/Settings.tsx';
+import { SettingsSection, SettingsRow, ChoiceRow, Switch, RowValue, SettingsNote, UpdateRows, AdvancedSettings } from 'streamkit/ui/Settings.tsx';
 import {
   getUserPreferences, saveUserPreferences, clearWatchHistory,
   getWatchHistory, getBookmarks, exportBackup, importBackup,
@@ -25,6 +25,7 @@ import { Preferences } from '@capacitor/preferences';
 import { ConfirmModal } from 'streamkit/ui/ConfirmModal.tsx';
 import {
   hapticToggle,
+  hapticLight,
   hapticMedium,
   hapticSelection,
   hapticSuccess,
@@ -289,44 +290,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
           />
         </SettingsSection>
 
-        <SettingsSection title="Sources">
-          <SettingsRow
-            first
-            icon={<Activity size={18} />}
-            title="Source Status"
-            hint="Which servers answered in the last day, and how fast"
-            onClick={() => { hapticSelection(); setShowSources(v => !v); }}
-            trailing={showSources ? <ChevronDown size={16} color="var(--text-muted)" /> : <ChevronRight size={16} color="var(--text-muted)" />}
-          />
-          {showSources && <SourceStatusList rows={readSourceStatus(SOURCE_STATUS_KEY)} />}
-          <SettingsRow
-            icon={<AlertTriangle size={18} />}
-            title="Recent Problems"
-            hint="What failed lately, kept on this device"
-            onClick={() => { hapticSelection(); setProblems(recentProblems()); setShowProblems(v => !v); }}
-            trailing={<RowValue>{problems.length === 0 ? 'None' : problems.length}</RowValue>}
-          />
-          {showProblems && (
-            <div style={{ padding: '0 16px 14px' }}>
-              {problems.length === 0 ? (
-                <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>Nothing has gone wrong lately.</p>
-              ) : (
-                <>
-                  {problems.slice(0, 10).map(p => (
-                    <div key={`${p.kind}-${p.at}`} style={{ padding: '6px 0', borderBottom: '1px solid var(--border-subtle)' }}>
-                      <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{new Date(p.at).toLocaleString()} · {p.kind}{p.count > 1 ? ` · ${p.count}×` : ''}</div>
-                      <div style={{ fontSize: '13px', color: 'var(--text-primary)', wordBreak: 'break-word' }}>{p.message}</div>
-                    </div>
-                  ))}
-                  <button onClick={() => { hapticSelection(); clearRecentProblems(); setProblems([]); }} className="interactive glass-pill" style={{ marginTop: '10px', padding: '7px 14px', borderRadius: 'var(--radius-pill)', fontSize: '12px', fontWeight: 700, color: 'var(--text-secondary)' }}>
-                    Clear
-                  </button>
-                </>
-              )}
-            </div>
-          )}
-        </SettingsSection>
-
         <SettingsSection title="Data">
           <SettingsRow
             first
@@ -369,15 +332,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
             onClick={() => { hapticWarning(); setConfirmingClearBookmarks(true); }}
             trailing={<RowValue>{bookmarkCount}</RowValue>}
           />
-          {crashReport && (
-            <SettingsRow
-              danger
-              icon={<Bug size={18} />}
-              title={crashCopied ? 'Crash report copied' : 'Copy Last Crash Report'}
-              hint="The app closed unexpectedly earlier. Copies what happened for the developer."
-              onClick={() => void handleCopyClearCrash()}
-            />
-          )}
           {backupStatus && <SettingsNote>{backupStatus}</SettingsNote>}
           <input ref={fileInputRef} type="file" accept=".json" style={{ display: 'none' }} onChange={handleImportFile} />
         </SettingsSection>
@@ -406,6 +360,55 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
             hint="AniStream does not host any media. Everything is fetched from third-party sources."
           />
         </SettingsSection>
+
+        <AdvancedSettings hint="Source status, recent problems and reports" onTap={hapticLight}>
+          <SettingsSection title="Sources">
+            <SettingsRow
+              first
+              icon={<Activity size={18} />}
+              title="Source Status"
+              hint="Which servers answered in the last day, and how fast"
+              onClick={() => { hapticSelection(); setShowSources(v => !v); }}
+              trailing={showSources ? <ChevronDown size={16} color="var(--text-muted)" /> : <ChevronRight size={16} color="var(--text-muted)" />}
+            />
+            {showSources && <SourceStatusList rows={readSourceStatus(SOURCE_STATUS_KEY)} />}
+            <SettingsRow
+              icon={<AlertTriangle size={18} />}
+              title="Recent Problems"
+              hint="What failed lately, kept on this device"
+              onClick={() => { hapticSelection(); setProblems(recentProblems()); setShowProblems(v => !v); }}
+              trailing={<RowValue>{problems.length === 0 ? 'None' : problems.length}</RowValue>}
+            />
+            {showProblems && (
+              <div style={{ padding: '0 16px 14px' }}>
+                {problems.length === 0 ? (
+                  <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>Nothing has gone wrong lately.</p>
+                ) : (
+                  <>
+                    {problems.slice(0, 10).map(p => (
+                      <div key={`${p.kind}-${p.at}`} style={{ padding: '6px 0', borderBottom: '1px solid var(--border-subtle)' }}>
+                        <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{new Date(p.at).toLocaleString()} · {p.kind}{p.count > 1 ? ` · ${p.count}×` : ''}</div>
+                        <div style={{ fontSize: '13px', color: 'var(--text-primary)', wordBreak: 'break-word' }}>{p.message}</div>
+                      </div>
+                    ))}
+                    <button onClick={() => { hapticSelection(); clearRecentProblems(); setProblems([]); }} className="interactive glass-pill" style={{ marginTop: '10px', padding: '7px 14px', borderRadius: 'var(--radius-pill)', fontSize: '12px', fontWeight: 700, color: 'var(--text-secondary)' }}>
+                      Clear
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+            {crashReport && (
+              <SettingsRow
+                danger
+                icon={<Bug size={18} />}
+                title={crashCopied ? 'Crash report copied' : 'Copy Last Crash Report'}
+                hint="The app closed unexpectedly earlier. Copies what happened for the developer."
+                onClick={() => void handleCopyClearCrash()}
+              />
+            )}
+          </SettingsSection>
+        </AdvancedSettings>
 
         <ConfirmModal
           open={confirmingClearHistory}

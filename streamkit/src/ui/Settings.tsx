@@ -14,6 +14,20 @@ export const SettingsSection: React.FC<{ title: string; children: React.ReactNod
   </section>
 );
 
+/** Settings most people never need, folded away at the end of the screen. */
+export const AdvancedSettings: React.FC<{ hint: string; onTap?: () => void; children: React.ReactNode }> = ({ hint, onTap, children }) => {
+  const [open, setOpen] = React.useState(false);
+  return (
+    <>
+      <button type="button" className="interactive glass-panel advanced-toggle" aria-expanded={open} onClick={() => { onTap?.(); setOpen(v => !v); }}>
+        <span>Advanced<small>{hint}</small></span>
+        <span className="advanced-mark" aria-hidden="true">{open ? '−' : '+'}</span>
+      </button>
+      {open && children}
+    </>
+  );
+};
+
 const divider: React.CSSProperties = { borderTop: '1px solid var(--border-subtle)' };
 
 export const SettingsIcon: React.FC<{ danger?: boolean; children: React.ReactNode }> = ({ danger, children }) => (
