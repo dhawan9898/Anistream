@@ -637,6 +637,9 @@
 @keyframes backdropSink { to { transform: translate3d(0, 16%, 0) scale(1.14); } }
 @keyframes barShow { to { opacity: 1; } }
 
+/* Offline bar (OfflineBanner.tsx): extra room, so the end of a screen can scroll clear of it. */
+body:has(.offline-bar) :is(.screen-scroll, .detail-screen)::after { content: ''; display: block; flex: none; height: 72px; }
+
 /* Removed, with a way back. Above the dock. */
 .undo-region { position: absolute; left: var(--nav-w, 0px); right: 0; bottom: calc(96px + var(--safe-bottom)); z-index: 9000; display: flex; justify-content: center; padding: 0 16px; pointer-events: none; }
 .undo-toast { display: flex; align-items: center; gap: 12px; max-width: 420px; min-height: 52px; padding: 4px 6px 4px 18px; border-radius: var(--radius-pill); font-size: 13px; color: var(--text-primary); pointer-events: auto; animation: undoIn 0.25s ease-out; }

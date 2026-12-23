@@ -41,7 +41,7 @@ export function youTubeSourceOf(address: string): YouTubeSource | null {
 
 const isYouTube = (url: string) => { try { return YOUTUBE_HOSTS.has(new URL(url).hostname); } catch { return false; } };
 /** The viewer's country, "IN" from "te-IN"; India when the language tag names none. */
-const deviceRegion = () => globalThis.navigator?.language?.match(/[-_]([A-Za-z]{2})\b/)?.[1]?.toUpperCase() ?? 'IN';
+export const deviceRegion = () => globalThis.navigator?.language?.match(/[-_]([A-Za-z]{2})\b/)?.[1]?.toUpperCase() ?? 'IN';
 
 /**
  * The working streaming links, each address once: those that play in the app first, and in India a
