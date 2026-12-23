@@ -139,20 +139,19 @@ export interface UpdateRowsProps {
   icon: React.ReactNode;
   installIcon: React.ReactNode;
   check: () => Promise<AvailableUpdate | null>;
-  install: (apkUrl: string, onProgress: (pct: number) => void, size?: number) => Promise<void>;
+  /** Hands the APK to the phone's browser. */
+  download: (apkUrl: string) => Promise<void>;
   onTap?: () => void;
 }
 
 /** "Check for updates" as a row of the About card; a found update opens below it. */
-export const UpdateRows: React.FC<UpdateRowsProps> = ({ appName, version, icon, installIcon, check, install, onTap }) => {
+export const UpdateRows: React.FC<UpdateRowsProps> = ({ appName, version, icon, installIcon, check, download, onTap }) => {
   const [info, setInfo] = React.useState<AvailableUpdate | null>(null);
   const [checking, setChecking] = React.useState(false);
-  const [installing, setInstalling] = React.useState(false);
-  const [progress, setProgress] = React.useState<number | null>(null);
   const [status, setStatus] = React.useState<{ text: string; tone: 'accent' | 'danger' | 'plain' } | null>(null);
 
   const runCheck = async () => {
-    if (checking || installing) return;
+    if (checking) return;
     onTap?.();
     setChecking(true);
     setStatus(null);
@@ -167,19 +166,14 @@ export const UpdateRows: React.FC<UpdateRowsProps> = ({ appName, version, icon, 
     }
   };
 
-  const runInstall = async () => {
-    if (!info || installing) return;
+  const runDownload = async () => {
+    if (!info) return;
     onTap?.();
-    setInstalling(true);
-    setProgress(0);
     try {
-      await install(info.apkUrl, pct => setProgress(pct), info.size);
-      setStatus({ text: 'Update downloaded. Opening the installer…', tone: 'accent' });
+      await download(info.apkUrl);
+      setStatus({ text: 'Downloading in your browser. Open the file when it finishes to update.', tone: 'accent' });
     } catch (err) {
-      setStatus({ text: `Update failed: ${err instanceof Error ? err.message : 'unknown error'}`, tone: 'danger' });
-    } finally {
-      setInstalling(false);
-      setProgress(null);
+      setStatus({ text: `Could not open the download: ${err instanceof Error ? err.message : 'unknown error'}`, tone: 'danger' });
     }
   };
 
@@ -190,7 +184,6 @@ export const UpdateRows: React.FC<UpdateRowsProps> = ({ appName, version, icon, 
         title="Check for updates"
         hint={checking ? 'Checking…' : `Installed: v${version}`}
         onClick={runCheck}
-        disabled={installing}
         trailing={info ? <RowValue accent>v{info.version} available</RowValue> : undefined}
       />
       {info && (
@@ -206,22 +199,13 @@ export const UpdateRows: React.FC<UpdateRowsProps> = ({ appName, version, icon, 
               {info.releaseNotes}
             </p>
           )}
-          {progress !== null && (
-            <div>
-              <div style={{ height: '4px', background: 'var(--border-subtle)', borderRadius: '2px', overflow: 'hidden' }}>
-                <div style={{ height: '100%', width: `${progress}%`, background: 'var(--accent-primary)', transition: 'width 0.2s' }} />
-              </div>
-              <span style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px', display: 'block' }}>Downloading: {progress.toFixed(0)}%</span>
-            </div>
-          )}
           <button
             className="interactive btn-primary"
-            disabled={installing}
-            onClick={runInstall}
+            onClick={runDownload}
             style={{ width: '100%', padding: '11px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
           >
             {installIcon}
-            {installing ? 'Downloading…' : 'Download & install'}
+            Download in browser
           </button>
         </div>
       )}
