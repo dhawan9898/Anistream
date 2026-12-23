@@ -217,14 +217,34 @@ export function removeWatchHistoryItem(animeId: string): Promise<WatchHistoryIte
   });
 }
 
+// A title saved from a suggestion or Coming Soon carries an AniList id ("al-"), and the same title on
+// the streaming site has another: those two are matched by name. Two site entries are only ever
+// matched by id, so seasons and remakes stay separate.
+const fromCatalog = (a: AnimeItem) => /^(al|mal)-/.test(a.id);
+const titleKeys = (a: AnimeItem) => [a.title, ...(Array.isArray(a.altTitles) ? a.altTitles : [])]
+  // "!", "'" and "°" are kept: some seasons differ by nothing else (K-On! and K-On!!).
+  .map(t => (typeof t === 'string' ? t.toLowerCase().replace(/’/g, "'").replace(/[^\p{L}\p{N}!'°]+/gu, '') : ''))
+  .filter(Boolean);
+
+/** Whether `saved` is one of `candidates`: the title as it is known on screen. */
+export function isSameTitle(saved: AnimeItem, candidates: AnimeItem | AnimeItem[]): boolean {
+  return (Array.isArray(candidates) ? candidates : [candidates]).some(c => {
+    if (c.id === saved.id) return true;
+    if (fromCatalog(c) === fromCatalog(saved)) return false;
+    const names = new Set(titleKeys(c));
+    return titleKeys(saved).some(k => names.has(k));
+  });
+}
+
 // Bookmarks store the full AnimeItem, not just its id: the Saved tab needs to
 // render posters/titles for anime that may only exist as live search/home
 // results, not in the small curated FEATURED_ANIME list.
-export function toggleBookmark(anime: AnimeItem): Promise<boolean> {
+export function toggleBookmark(anime: AnimeItem, ...aliases: AnimeItem[]): Promise<boolean> {
   return serialized(async () => {
     const bookmarks = await getBookmarks();
-    const exists = bookmarks.some(b => b.id === anime.id);
-    const updated = exists ? bookmarks.filter(b => b.id !== anime.id) : [...bookmarks, anime];
+    const same = [anime, ...aliases];
+    const exists = bookmarks.some(b => isSameTitle(b, same));
+    const updated = exists ? bookmarks.filter(b => !isSameTitle(b, same)) : [...bookmarks, anime];
     await Preferences.set({
       key: BOOKMARKS_KEY,
       value: JSON.stringify(updated)

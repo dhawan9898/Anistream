@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { HeroCarousel as SharedHeroCarousel, type HeroSlide } from 'streamkit/ui/HeroCarousel.tsx';
 import type { AnimeItem } from '../providers/aniCliCore';
-import { getBookmarks, subscribeLibraryChanges, toggleBookmark } from '../services/historyService';
+import { getBookmarks, isSameTitle, subscribeLibraryChanges, toggleBookmark } from '../services/historyService';
 import { hapticMedium, hapticSuccess, hapticLight } from '../services/hapticsService';
 
 const MAX_SLIDES = 8;
@@ -17,13 +17,13 @@ interface HeroCarouselProps {
 
 export const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onSelect, paused = false }) => {
   const anime = useMemo(() => items.slice(0, MAX_SLIDES), [items]);
-  const [saved, setSaved] = useState<Set<string>>(new Set());
+  const [saved, setSaved] = useState<AnimeItem[]>([]);
 
   // My List state for the "+" button.
   useEffect(() => {
     let cancelled = false;
     const load = () => getBookmarks().then(list => {
-      if (!cancelled) setSaved(new Set(list.map(b => b.id)));
+      if (!cancelled) setSaved(list);
     });
     load();
     const unsubscribe = subscribeLibraryChanges(load);
@@ -39,7 +39,7 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onSelect, pau
     image: a.banner || a.poster,
     chips: [a.type || 'TV', ...(a.subCount ? [`${a.subCount} eps`] : [])],
     description: a.description,
-    saved: saved.has(a.id)
+    saved: saved.some(b => isSameTitle(b, a))
   })), [anime, saved]);
 
   const find = (key: string) => anime.find(a => a.id === key);
@@ -53,11 +53,7 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({ items, onSelect, pau
     } else {
       hapticLight();
     }
-    setSaved(prev => {
-      const next = new Set(prev);
-      if (nowSaved) next.add(key); else next.delete(key);
-      return next;
-    });
+    setSaved(prev => (nowSaved ? [...prev, target] : prev.filter(b => !isSameTitle(b, target))));
   };
 
   return (

@@ -325,7 +325,8 @@ async function loadGenrePage(genre: Genre, page: number, nextPath?: string): Pro
     } catch (err) {
       console.warn(`[catalogService] Genre page ${genre.path} failed, using AniList:`, err);
     }
-    if (page > 1) return { items: [], hasMore: false };
+    // Thrown, so the screen keeps what it has and offers this page again.
+    if (page > 1) throw new Error(`Genre page ${page} of ${genre.name} didn't load`);
   }
 
   const filter = anilistFilterFor(genre);
@@ -341,6 +342,7 @@ async function loadGenrePage(genre: Genre, page: number, nextPath?: string): Pro
     return { items: dedupe(items), hasMore: !!data?.Page?.pageInfo?.hasNextPage };
   } catch (err) {
     console.warn('[catalogService] AniList genre lookup failed:', err);
+    if (page > 1) throw err;
     return { items: [], hasMore: false };
   }
 }
