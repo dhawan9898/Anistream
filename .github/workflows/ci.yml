@@ -60,3 +60,44 @@ jobs:
             smoke-shots
             e2e-shots
           if-no-files-found: ignore
+
+  # Builds the Android app as a release does (unsigned, not published), so a break in native code or
+  # Gradle is caught on the pull request and not by the release on main.
+  android:
+    name: Android build and native tests (unsigned, not published)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle*
+            android/gradle/wrapper/gradle-wrapper.properties
+
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - run: npm ci
+
+      - name: Build web bundle and sync the Android project
+        run: |
+          npm run build
+          npx cap sync android
+
+      - name: Native unit tests
+        working-directory: android
+        run: ./gradlew testReleaseUnitTest --stacktrace
+
+      - name: Build release APK (unsigned)
+        working-directory: android
+        run: ./gradlew assembleRelease --stacktrace
