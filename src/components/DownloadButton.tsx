@@ -1,33 +1,41 @@
-// DownloadButton.tsx - Small round button on an episode tile: download, progress, done, retry.
-import React from 'react';
-import { Download, Check, RotateCw } from 'lucide-react';
+// DownloadButton.tsx - Small round button on an episode tile: download, progress, pause, done, retry.
+import React, { useState } from 'react';
+import { Download, Check, Play, RotateCw } from 'lucide-react';
+import { DeleteDownloadConfirm } from 'streamkit/ui/DownloadControls.tsx';
 import type { DownloadRecord } from '../services/downloadService';
 
 interface DownloadButtonProps {
   record?: DownloadRecord;
   onStart: () => void;
+  onPause: () => void;
+  onResume: () => void;
   onRemove: () => void;
 }
 
 const SIZE = 44;
 
-export const DownloadButton: React.FC<DownloadButtonProps> = ({ record, onStart, onRemove }) => {
+export const DownloadButton: React.FC<DownloadButtonProps> = ({ record, onStart, onPause, onResume, onRemove }) => {
+  const [asking, setAsking] = useState(false);
   const state = record?.state;
-  const active = state === 'queued' || state === 'downloading' || state === 'stopped';
+  const active = state === 'queued' || state === 'downloading' || state === 'stopped' || state === 'paused';
   const pct = Math.max(0, Math.min(100, record?.percent ?? 0));
 
   const label = !record ? 'Download episode'
     : state === 'completed' ? 'Downloaded - tap to delete'
     : state === 'failed' ? 'Download failed - tap to retry'
-    : `Downloading ${Math.round(pct)}% - tap to cancel`;
+    : state === 'paused' ? `Paused at ${Math.round(pct)}% - tap to resume`
+    : `Downloading ${Math.round(pct)}% - tap to pause`;
 
   const onClick = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!record || state === 'failed') onStart();
-    else onRemove(); // completed: delete; in progress: cancel
+    else if (state === 'completed') setAsking(true);
+    else if (state === 'paused') onResume();
+    else onPause();
   };
 
   return (
+    <>
     <button
       onClick={onClick}
       aria-label={label}
@@ -61,8 +69,11 @@ export const DownloadButton: React.FC<DownloadButtonProps> = ({ record, onStart,
       )}
       {state === 'completed' ? <Check size={17} />
         : state === 'failed' ? <RotateCw size={16} />
+        : state === 'paused' ? <Play size={15} />
         : active ? <span style={{ width: 10, height: 10, borderRadius: 2, background: 'var(--text-primary)' }} />
         : <Download size={18} />}
     </button>
+    <DeleteDownloadConfirm name="This episode" open={asking} finished onDelete={onRemove} onClose={() => setAsking(false)} />
+    </>
   );
 };

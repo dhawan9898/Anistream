@@ -9,17 +9,19 @@ import { ConfirmModal } from 'streamkit/ui/ConfirmModal.tsx';
 import { UndoToast } from 'streamkit/ui/UndoToast.tsx';
 import { commitRemoval } from 'streamkit/core/undo.ts';
 import { userFacingNotes } from './services/releaseNotes.ts';
-import { Home as HomeIcon, Search as SearchIcon, Library, Settings as SettingsIcon, DownloadCloud, Sparkles, X } from 'lucide-react';
+import { Home as HomeIcon, Search as SearchIcon, Library, Settings as SettingsIcon, Sparkles } from 'lucide-react';
 import { Dock, type DockTab } from 'streamkit/ui/Dock.tsx';
 import { ScreenBoundary } from 'streamkit/ui/ErrorBoundary.tsx';
-import { checkForUpdate, fetchReleaseNotes, type UpdateInfo } from './services/updateService';
+import { holdUpdateInstall } from 'streamkit/core/appUpdate.ts';
+import { checkForUpdate, fetchReleaseNotes, installUpdate, type UpdateInfo } from './services/updateService';
 import { PosterFlight } from 'streamkit/ui/PosterFlight.tsx';
 import { QuickPreview } from './components/QuickPreview';
 import { forgetSharedOrigins, returnSharedTransition, startSharedTransition } from 'streamkit/core/sharedTransition.ts';
 import { rememberFocus, restoreFocus } from 'streamkit/core/pageFocus.ts';
-import { handlePlaybackProgress as autoDownloadOnProgress } from './services/autoDownload';
+import { handlePlaybackProgress as autoDownloadOnProgress, deleteWatchedDownloads } from './services/autoDownload';
 import { completedEpisodes, findCompletedDownload, findDownload, initDownloads, sourceFromDownload, subscribeDownloads, type DownloadRecord } from './services/downloadService';
 import { episodesOf, nextEpisodeIn, withinMs, type ShowEpisodes } from './services/playerEpisodes';
+import { UpdateBanner } from 'streamkit/ui/UpdateBanner.tsx';
 import { hapticLight } from './services/hapticsService';
 import { saveSessionProgress, applyPreferredQuality, type PlaybackSession } from './services/playbackSession';
 import {
@@ -291,7 +293,13 @@ export const App: React.FC = () => {
   // save (see historyService.setPlaybackActive).
   useEffect(() => {
     setPlaybackActive(nativeOpen || isPlaying);
+    // Nothing is playing: downloads watched to the end can be deleted now.
+    if (!nativeOpen && !isPlaying) void deleteWatchedDownloads();
   }, [nativeOpen, isPlaying]);
+  // A downloaded app update waits for the video to close.
+  useEffect(() => (nativeOpen || isPlaying ? holdUpdateInstall() : undefined), [nativeOpen, isPlaying]);
+  // Downloads still waiting when the app was last closed carry on.
+  useEffect(() => { void initDownloads().catch(err => console.warn('[App] downloads unavailable:', err)); }, []);
 
   // Launch update check & What's new modal
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
@@ -985,30 +993,12 @@ export const App: React.FC = () => {
       {/* Update available: a slim card above the dock on Home only. It used to float over the top
           of every screen, covering the back button and header of title, genre and search pages. */}
       {availableUpdate && showUpdateBanner && atHome && (
-        <div className="update-banner animate-fade-in" role="status">
-          <DownloadCloud size={20} color="var(--accent-primary)" style={{ flexShrink: 0 }} aria-hidden="true" />
-          <div style={{ minWidth: 0, flex: 1 }}>
-            <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-primary)' }}>
-              Update available: v{availableUpdate.version}
-            </div>
-            <div style={{ fontSize: '11px', color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              See what's new and install it from Settings
-            </div>
-          </div>
-          <button
-            onClick={() => { setShowUpdateBanner(false); switchTab('settings'); }}
-            className="interactive update-banner-cta"
-          >
-            Update
-          </button>
-          <button
-            onClick={() => setShowUpdateBanner(false)}
-            className="interactive update-banner-close"
-            aria-label="Dismiss update notice"
-          >
-            <X size={18} />
-          </button>
-        </div>
+        <UpdateBanner
+          update={availableUpdate}
+          install={installUpdate}
+          onDetails={() => switchTab('settings')}
+          onDismiss={() => setShowUpdateBanner(false)}
+        />
       )}
 
       <div data-covered={animeStack.length > 0 || !!selectedGenre} style={{ flex: 1, position: 'relative', minHeight: 0, '--tab-dir': tabDir } as React.CSSProperties}>

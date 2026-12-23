@@ -2,6 +2,7 @@
 import { Capacitor } from '@capacitor/core';
 import { DownloadsPlugin } from '../plugins/downloadsPlugin';
 import { userFacingNotes } from './releaseNotes.ts';
+import { onInstallHoldChange, updateInstallerOpened } from 'streamkit/core/appUpdate.ts';
 
 declare const __APP_VERSION__: string;
 
@@ -102,14 +103,24 @@ export async function checkForUpdate(
  * Downloads the new version inside the app and opens Android's installer, which asks to confirm. The
  * native side refuses a file that is not a newer version of this app from the same developer.
  */
-export async function installUpdate(apkUrl: string, onProgress: (percent: number) => void, expectedSize?: number): Promise<void> {
-  if (!Capacitor.isNativePlatform()) return openUpdate(apkUrl);
+export async function installUpdate(apkUrl: string, onProgress: (percent: number) => void, expectedSize?: number): Promise<{ opened: boolean }> {
+  if (!Capacitor.isNativePlatform()) {
+    await openUpdate(apkUrl);
+    return { opened: true };
+  }
   const progress = await DownloadsPlugin.addListener('updateProgress', e => onProgress(e.percent));
+  watchInstaller ??= DownloadsPlugin.addListener('updateInstallerOpened', updateInstallerOpened);
   try {
-    await DownloadsPlugin.installUpdate({ url: apkUrl, expectedSize });
+    return await DownloadsPlugin.installUpdate({ url: apkUrl, expectedSize });
   } finally {
     void progress.remove();
   }
+}
+let watchInstaller: Promise<unknown> | undefined;
+
+// While a video plays (see holdUpdateInstall) a downloaded update does not open the installer.
+if (Capacitor.isNativePlatform()) {
+  onInstallHoldChange(hold => { DownloadsPlugin.setInstallHold({ hold }).catch(() => undefined); });
 }
 
 /** Opens the new version's APK in the phone's browser: the way out when the in-app update fails. */

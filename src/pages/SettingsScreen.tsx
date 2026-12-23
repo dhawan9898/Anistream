@@ -4,13 +4,15 @@ import React, { useEffect, useState, useRef } from 'react';
 import {
   PlayCircle, SkipForward, Rewind, Captions,
   Info, Bookmark, Clock, Loader2, Vibrate, Droplets,
-  RefreshCw, DownloadCloud, Bug, Upload, Download, ChevronRight, Wind, ThumbsDown, Activity, AlertTriangle, ChevronDown
+  RefreshCw, DownloadCloud, Bug, Upload, Download, ChevronRight, Wind, ThumbsDown, Activity, AlertTriangle, ChevronDown, Wifi
 } from 'lucide-react';
 import { getReduceMotion, setReduceMotion } from 'streamkit/core/motion.ts';
 import { clearDismissed, getDismissed } from 'streamkit/core/dismissed.ts';
 import { NOT_INTERESTED_KEY } from '../services/suggestionPrefs';
 import { checkForUpdate, installUpdate, openUpdate } from '../services/updateService';
 import { SettingsSection, SettingsRow, ChoiceRow, Switch, RowValue, SettingsNote, UpdateRows, AdvancedSettings } from 'streamkit/ui/Settings.tsx';
+import { getDownloadSettings, setDownloadSettings } from '../services/downloadService';
+import { STORAGE_LIMITS } from 'streamkit/core/downloadQueue.ts';
 import {
   getUserPreferences, saveUserPreferences, clearWatchHistory,
   getWatchHistory, getBookmarks, exportBackup, importBackup,
@@ -57,6 +59,11 @@ interface SettingsScreenProps {
 
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, onChangeTheme }) => {
   const [prefs, setPrefs] = useState<UserPreferences | null>(null);
+  const [downloadSettings, setDownloadState] = useState(getDownloadSettings);
+  const changeDownloads = (patch: { wifiOnly?: boolean; limitGb?: number }) => {
+    void setDownloadSettings(patch);
+    setDownloadState(getDownloadSettings());
+  };
   const [historyCount, setHistoryCount] = useState<number>(0);
   const [bookmarkCount, setBookmarkCount] = useState<number>(0);
   const [haptics, setHaptics] = useState(getHapticSettings);
@@ -249,6 +256,20 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
             value={prefs.downloadQuality || '720'}
             onSelect={q => { hapticSelection(); updatePrefs({ downloadQuality: q }); }}
           />
+          <SettingsRow
+            icon={<Wifi size={18} />}
+            title="Download on Wi-Fi Only"
+            hint="Every download waits for Wi-Fi instead of using mobile data"
+            onClick={toggle(downloadSettings.wifiOnly, () => changeDownloads({ wifiOnly: !downloadSettings.wifiOnly }))}
+            trailing={<Switch on={downloadSettings.wifiOnly} label="Download on Wi-Fi Only" />}
+          />
+          <ChoiceRow
+            title="Storage Limit"
+            hint="Downloads pause when they take up this much space"
+            options={STORAGE_LIMITS}
+            value={String(downloadSettings.limitGb)}
+            onSelect={v => { hapticSelection(); changeDownloads({ limitGb: Number(v) }); }}
+          />
           <ChoiceRow
             title="Auto-Download Next Episodes"
             hint="After half an episode, save the next ones so a binge or a flight is ready"
@@ -258,10 +279,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
           />
           <SettingsRow
             icon={<DownloadCloud size={18} />}
-            title="Wi-Fi Only"
+            title="Auto-Download on Wi-Fi Only"
             hint="Never use mobile data for automatic downloads"
             onClick={toggle(prefs.autoDownloadWifiOnly !== false, () => updatePrefs({ autoDownloadWifiOnly: prefs.autoDownloadWifiOnly === false }))}
-            trailing={<Switch on={prefs.autoDownloadWifiOnly !== false} label="Wi-Fi Only" />}
+            trailing={<Switch on={prefs.autoDownloadWifiOnly !== false} label="Auto-Download on Wi-Fi Only" />}
           />
           <SettingsRow
             icon={<Download size={18} />}

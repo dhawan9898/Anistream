@@ -1,36 +1,25 @@
 // downloadService.ts - Offline downloads of episodes (Android app only).
 //
-// The native DownloadsPlugin owns the video files (Media3 cache); this module
-// keeps what the UI needs about each download - the title/episode, how to play
-// it, its state - in IndexedDB, and mirrors the native progress events.
+// The native DownloadsPlugin owns the video files; the shared download queue keeps what the UI needs
+// about each download and finds each one's stream in turn (streamkit/core/downloadQueue.ts). This
+// file says what an AniStream download is and how its stream is found.
 import { Capacitor } from '@capacitor/core';
-import { DownloadsPlugin, type DownloadChangedEvent, type NativeDownloadState } from '../plugins/downloadsPlugin';
+import { DownloadsPlugin } from '../plugins/downloadsPlugin';
 import { resolveStream } from '../providers/streamResolver';
-import type { AnimeItem, EpisodeItem, StreamSource, SubtitleTrack, SkipRange } from '../providers/aniCliCore';
+import type { AnimeItem, EpisodeItem, StreamSource, SkipRange } from '../providers/aniCliCore';
 import { getUserPreferences } from './historyService';
 import { cacheRead, cacheWrite, idbDelete, idbGetAll, idbPut } from './offlineStore';
 import { fetchTimed } from 'streamkit/core/http.ts';
+import { createDownloadQueue, type DownloadSettings, type DownloadState, type QueueRecord } from 'streamkit/core/downloadQueue.ts';
 
-export type DownloadState = 'queued' | 'downloading' | 'completed' | 'failed' | 'stopped';
+export type { DownloadState };
 
-export interface DownloadRecord {
-  id: string;
+export interface DownloadRecord extends QueueRecord {
   anime: AnimeItem;
   episode: EpisodeItem;
   mode: 'sub' | 'dub';
-  state: DownloadState;
-  percent: number;
-  bytes: number;
-  createdAt: number;
-  // How to play it back offline.
-  streamUrl: string;
-  referer: string;
-  subtitles: SubtitleTrack[];
   intro?: SkipRange;
   outro?: SkipRange;
-  error?: string;
-  // Retries of a failed download that reused its saved stream link.
-  attempts?: number;
 }
 
 export const downloadsSupported = (): boolean => Capacitor.isNativePlatform();
@@ -38,72 +27,47 @@ export const downloadsSupported = (): boolean => Capacitor.isNativePlatform();
 export const downloadId = (animeId: string, episodeId: string, mode: 'sub' | 'dub'): string =>
   `${animeId}|${episodeId}|${mode}`;
 
-// ------------------------------------------------------------------- store
+// ------------------------------------------------------------------- queue
 
-let records = new Map<string, DownloadRecord>();
-let snapshot: DownloadRecord[] = [];
-const listeners = new Set<() => void>();
-let ready: Promise<void> | null = null;
+/** What the anime CDNs expect when a source names no page of its own. */
+const DEFAULT_REFERER = 'https://zokoanime.video/';
 
-const publish = () => {
-  snapshot = [...records.values()].sort((a, b) => b.createdAt - a.createdAt);
-  listeners.forEach(fn => fn());
-};
-
-export const subscribeDownloads = (fn: () => void): (() => void) => {
-  listeners.add(fn);
-  return () => { listeners.delete(fn); };
-};
-
-export const getDownloadsSnapshot = (): DownloadRecord[] => snapshot;
-
-function toState(s: NativeDownloadState): DownloadState | null {
-  return s === 'removing' || s === 'removed' ? null : s;
+async function findStream(rec: DownloadRecord) {
+  const resolved = await resolveStream(rec.anime, rec.episode, rec.mode, { fresh: true });
+  if (resolved.isFallback) throw new Error('This episode has no stream available right now.');
+  return {
+    url: resolved.streamUrl,
+    referer: resolved.referer || DEFAULT_REFERER,
+    subtitles: resolved.subtitles,
+    extra: { intro: resolved.intro, outro: resolved.outro }
+  };
 }
 
-function apply(event: DownloadChangedEvent) {
-  const rec = records.get(event.id);
-  if (!rec) return;
-  const state = toState(event.state);
-  if (!state) return;
-  const changedState = rec.state !== state;
-  const next: DownloadRecord = { ...rec, state, percent: state === 'completed' ? 100 : event.percent, bytes: event.bytes };
-  records.set(rec.id, next);
-  if (changedState) void idbPut('downloads', next);
-  publish();
-}
+const queue = createDownloadQueue<DownloadRecord>({
+  supported: () => Capacitor.isNativePlatform(),
+  bridge: DownloadsPlugin,
+  store: {
+    all: () => idbGetAll<DownloadRecord>('downloads'),
+    put: rec => idbPut('downloads', rec),
+    delete: id => idbDelete('downloads', id)
+  },
+  resolve: findStream,
+  quality: async () => Number((await getUserPreferences()).downloadQuality || '720'),
+  settingsKey: 'anistream_download_settings',
+  // Rows from disk: one with a missing title or episode would crash every screen listing them.
+  valid: r => isDownloadRecord(r),
+  started: rec => { void savePoster(rec.anime); },
+  removed: async (rec, rest) => {
+    // The poster is only needed while some episode of the title is stored.
+    if (!rest.some(r => r.anime.id === rec.anime.id)) await idbDelete('cache', `poster:${rec.anime.id}`);
+  }
+});
+
+export const subscribeDownloads = queue.subscribe;
+export const getDownloadsSnapshot = queue.snapshot;
 
 /** Loads saved downloads and starts following the native side. Safe to call repeatedly. */
-export function initDownloads(): Promise<void> {
-  if (ready) return ready;
-  ready = (async () => {
-    // Rows from disk: one with a missing title or episode would crash every screen listing them.
-    const saved = (await idbGetAll<DownloadRecord>('downloads')).filter(isDownloadRecord);
-    records = new Map(saved.map(r => [r.id, r]));
-    publish();
-    if (!downloadsSupported()) return;
-    try {
-      await DownloadsPlugin.addListener('downloadChanged', apply);
-      const { downloads } = await DownloadsPlugin.list();
-      const native = new Map(downloads.map(d => [d.id, d]));
-      for (const rec of saved) {
-        const n = native.get(rec.id);
-        if (n) apply(n);
-        // Unfinished with nothing behind it natively (e.g. app data cleared mid-way).
-        else if (rec.state !== 'completed') {
-          records.delete(rec.id);
-          void idbDelete('downloads', rec.id);
-        }
-      }
-      // Files without metadata can't be shown or played: free them.
-      for (const n of downloads) if (!records.has(n.id)) void DownloadsPlugin.remove({ id: n.id });
-      publish();
-    } catch (err) {
-      console.warn('[downloads] native side unavailable:', err);
-    }
-  })();
-  return ready;
-}
+export const initDownloads = queue.init;
 
 export function isDownloadRecord(r: unknown): r is DownloadRecord {
   const d = r as Partial<DownloadRecord> | null;
@@ -116,7 +80,7 @@ export function isDownloadRecord(r: unknown): r is DownloadRecord {
 // ------------------------------------------------------------------ queries
 
 export const findDownload = (animeId: string, episodeId: string, mode: 'sub' | 'dub'): DownloadRecord | undefined =>
-  records.get(downloadId(animeId, episodeId, mode));
+  queue.get(downloadId(animeId, episodeId, mode));
 
 /** A finished download of this episode, in `mode` if possible, else in the other audio. */
 export function findCompletedDownload(animeId: string, episodeId: string, mode: 'sub' | 'dub'): DownloadRecord | undefined {
@@ -128,7 +92,7 @@ export function findCompletedDownload(animeId: string, episodeId: string, mode: 
 
 /** Finished downloads of one title, in `mode`, ordered by episode number. */
 export function completedEpisodes(animeId: string, mode: 'sub' | 'dub'): EpisodeItem[] {
-  return snapshot
+  return queue.snapshot()
     .filter(r => r.anime.id === animeId && r.mode === mode && r.state === 'completed')
     .map(r => r.episode)
     .sort((a, b) => parseFloat(a.number) - parseFloat(b.number));
@@ -176,112 +140,46 @@ export async function getOfflinePoster(animeId: string): Promise<string | null> 
   return (await cacheRead<string>(`poster:${animeId}`))?.value ?? null;
 }
 
-export async function startDownload(anime: AnimeItem, episode: EpisodeItem, mode: 'sub' | 'dub'): Promise<void> {
+const newRecord = (anime: AnimeItem, episode: EpisodeItem, mode: 'sub' | 'dub'): DownloadRecord => ({
+  id: downloadId(anime.id, episode.id, mode),
+  anime, episode, mode,
+  state: 'queued', percent: 0, bytes: 0, createdAt: Date.now(),
+  streamUrl: '', referer: '', subtitles: []
+});
+
+/** Queues one download; rejects when it cannot be downloaded. `auto`: queued by the app, not by a tap. */
+export async function startDownload(anime: AnimeItem, episode: EpisodeItem, mode: 'sub' | 'dub', { auto = false } = {}): Promise<void> {
   if (!downloadsSupported()) throw new Error('Downloads are only available in the Android app.');
-  await initDownloads();
-  const id = downloadId(anime.id, episode.id, mode);
-  const existing = records.get(id);
-  if (existing && existing.state !== 'failed') return;
-
-  // A failed download is retried on the SAME stream link first: the partly
-  // downloaded data is cached under that link, so it carries on instead of
-  // starting over. Only if that fails again (the link has probably expired)
-  // is the partial data dropped and a fresh link resolved.
-  const reuseLink = !!existing && existing.state === 'failed' && !!existing.streamUrl && (existing.attempts ?? 0) < 1;
-  const placeholder: DownloadRecord = {
-    id, anime, episode, mode, state: 'queued',
-    percent: reuseLink ? existing.percent : 0, bytes: reuseLink ? existing.bytes : 0,
-    createdAt: existing?.createdAt ?? Date.now(),
-    streamUrl: reuseLink ? existing.streamUrl : '', referer: reuseLink ? existing.referer : '',
-    subtitles: reuseLink ? existing.subtitles : [],
-    intro: reuseLink ? existing.intro : undefined, outro: reuseLink ? existing.outro : undefined,
-    attempts: reuseLink ? (existing.attempts ?? 0) + 1 : 0
-  };
-  records.set(id, placeholder);
-  publish();
-
-  try {
-    let source: Pick<StreamSource, 'streamUrl' | 'referer' | 'subtitles' | 'intro' | 'outro'>;
-    if (reuseLink) {
-      source = { streamUrl: existing.streamUrl, referer: existing.referer, subtitles: [], intro: existing.intro, outro: existing.outro };
-    } else {
-      if (existing) await DownloadsPlugin.remove({ id }).catch(() => undefined);
-      const resolved = await resolveStream(anime, episode, mode, { fresh: true });
-      if (resolved.isFallback) throw new Error('This episode has no stream available right now.');
-      source = resolved;
-    }
-    const prefs = await getUserPreferences();
-    const { subtitles } = await DownloadsPlugin.start({
-      id,
-      url: source.streamUrl,
-      referer: source.referer,
-      maxHeight: Number(prefs.downloadQuality || '720'),
-      subtitles: source.subtitles
-    });
-    const rec: DownloadRecord = {
-      ...placeholder,
-      streamUrl: source.streamUrl,
-      referer: source.referer,
-      // Captions already saved on an earlier attempt are kept.
-      subtitles: subtitles?.length ? subtitles : placeholder.subtitles,
-      intro: source.intro,
-      outro: source.outro
-    };
-    // The native events may already have advanced the state.
-    const current = records.get(id);
-    const merged = current ? { ...rec, state: current.state, percent: current.percent, bytes: current.bytes } : rec;
-    records.set(id, merged);
-    await idbPut('downloads', merged);
-    publish();
-    void savePoster(anime);
-  } catch (err) {
-    const failed: DownloadRecord = { ...placeholder, state: 'failed', attempts: placeholder.attempts, error: err instanceof Error ? err.message : String(err) };
-    records.set(id, failed);
-    await idbPut('downloads', failed);
-    publish();
-    throw err;
-  }
+  await queue.start(newRecord(anime, episode, mode), { auto });
 }
 
 /**
- * Downloads several episodes (a season, or the range shown), one after another: each needs its
- * stream resolved on the site first, and asking for twenty at once is how a site starts refusing.
- * Episodes already downloaded or on their way are skipped. Resolves once all were handed over.
+ * Queues several episodes (a season, or the range shown). Episodes already downloaded or on their way
+ * are skipped; the queue outlives a restart.
  */
-export async function downloadEpisodes(anime: AnimeItem, episodes: EpisodeItem[], mode: 'sub' | 'dub', onProgress?: (done: number, total: number) => void): Promise<void> {
-  const todo = episodes.filter(ep => {
-    const r = records.get(downloadId(anime.id, ep.id, mode));
-    return !r || r.state === 'failed' || r.state === 'stopped';
-  }).slice(0, 50);
-  for (let i = 0; i < todo.length; i++) {
-    try { await startDownload(anime, todo[i], mode); } catch (err) { console.warn('[downloads] could not start', todo[i].number, err); }
-    onProgress?.(i + 1, todo.length);
-  }
+export async function downloadEpisodes(anime: AnimeItem, episodes: EpisodeItem[], mode: 'sub' | 'dub'): Promise<void> {
+  if (!downloadsSupported()) return;
+  const handedOver = await queue.add(episodes.map(ep => newRecord(anime, ep, mode)));
+  // Failures show on the episode itself.
+  handedOver.forEach(p => { p.catch(err => console.warn('[downloads] could not start:', err)); });
 }
 
 /** How many of `episodes` still need downloading (not done, queued or in progress). */
 export function episodesToDownload(animeId: string, episodes: EpisodeItem[], mode: 'sub' | 'dub'): number {
   return episodes.filter(ep => {
-    const r = records.get(downloadId(animeId, ep.id, mode));
-    return !r || r.state === 'failed' || r.state === 'stopped';
+    const r = queue.get(downloadId(animeId, ep.id, mode));
+    return !r || r.state === 'failed';
   }).length;
 }
 
-export async function removeDownload(id: string): Promise<void> {
-  await initDownloads();
-  records.delete(id);
-  publish();
-  await idbDelete('downloads', id);
-  if (downloadsSupported()) await DownloadsPlugin.remove({ id }).catch(() => undefined);
-  // The poster is only needed while some episode of the title is stored.
-  const animeId = id.split('|')[0];
-  if (![...records.values()].some(r => r.anime.id === animeId)) await idbDelete('cache', `poster:${animeId}`);
-}
-
-export async function removeAllDownloads(): Promise<void> {
-  await initDownloads();
-  for (const id of [...records.keys()]) await removeDownload(id);
-}
+export const removeDownload = queue.remove;
+export const removeAllDownloads = queue.removeAll;
+export const pauseDownload = queue.pause;
+export const resumeDownload = queue.resume;
+export const downloadNext = queue.downloadNext;
+export const pauseAllDownloads = queue.pauseAll;
+export const getDownloadSettings = (): DownloadSettings => queue.getSettings();
+export const setDownloadSettings = queue.setSettings;
 
 export function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
