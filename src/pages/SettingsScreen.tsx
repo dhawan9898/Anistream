@@ -9,7 +9,7 @@ import {
 import { getReduceMotion, setReduceMotion } from 'streamkit/core/motion.ts';
 import { clearDismissed, getDismissed } from 'streamkit/core/dismissed.ts';
 import { NOT_INTERESTED_KEY } from '../services/suggestionPrefs';
-import { checkForUpdate, openUpdate } from '../services/updateService';
+import { checkForUpdate, installUpdate, openUpdate } from '../services/updateService';
 import { SettingsSection, SettingsRow, ChoiceRow, Switch, RowValue, SettingsNote, UpdateRows } from 'streamkit/ui/Settings.tsx';
 import {
   getUserPreferences, saveUserPreferences, clearWatchHistory,
@@ -396,7 +396,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
             icon={<RefreshCw size={18} />}
             installIcon={<DownloadCloud size={16} />}
             check={() => checkForUpdate('dhawan9898/Anistream')}
-            download={openUpdate}
+            install={installUpdate}
+            openInBrowser={openUpdate}
             onTap={hapticMedium}
           />
           <SettingsRow

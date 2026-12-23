@@ -72,4 +72,6 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Lets downloads pause while offline and resume when a network returns. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- In-app updates: lets the app open Android's installer (AppUpdater.java checks the file first). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 </manifest>

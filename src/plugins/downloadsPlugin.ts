@@ -24,6 +24,8 @@ export interface DownloadsPluginInterface {
   remove(options: { id: string }): Promise<void>;
   list(): Promise<{ downloads: DownloadChangedEvent[] }>;
   setPaused(options: { paused: boolean }): Promise<void>;
+  /** Downloads a release APK, checks that it is a newer version of this app, and opens Android's installer. */
+  installUpdate(options: { url: string; expectedSize?: number }): Promise<void>;
   /** Opens a release APK in the phone's browser. */
   openUpdate(options: { url: string }): Promise<void>;
   /** Saves a text file where the user can find it (Downloads); resolves with where it went. */
@@ -33,6 +35,10 @@ export interface DownloadsPluginInterface {
   addListener(
     eventName: 'downloadChanged',
     listenerFunc: (event: DownloadChangedEvent) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'updateProgress',
+    listenerFunc: (event: { percent: number }) => void
   ): Promise<PluginListenerHandle>;
 }
 

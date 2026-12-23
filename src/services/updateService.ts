@@ -1,4 +1,4 @@
-// updateService.ts - Finds newer versions on GitHub releases; the browser downloads them
+// updateService.ts - Finds newer versions on GitHub releases and installs them
 import { Capacitor } from '@capacitor/core';
 import { DownloadsPlugin } from '../plugins/downloadsPlugin';
 
@@ -91,7 +91,21 @@ export async function checkForUpdate(
   };
 }
 
-/** Opens the new version's APK in the phone's browser, which downloads it and offers to install it. */
+/**
+ * Downloads the new version inside the app and opens Android's installer, which asks to confirm. The
+ * native side refuses a file that is not a newer version of this app from the same developer.
+ */
+export async function installUpdate(apkUrl: string, onProgress: (percent: number) => void, expectedSize?: number): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return openUpdate(apkUrl);
+  const progress = await DownloadsPlugin.addListener('updateProgress', e => onProgress(e.percent));
+  try {
+    await DownloadsPlugin.installUpdate({ url: apkUrl, expectedSize });
+  } finally {
+    void progress.remove();
+  }
+}
+
+/** Opens the new version's APK in the phone's browser: the way out when the in-app update fails. */
 export async function openUpdate(apkUrl: string): Promise<void> {
   if (Capacitor.isNativePlatform()) await DownloadsPlugin.openUpdate({ url: apkUrl });
   else window.open(apkUrl, '_blank');
