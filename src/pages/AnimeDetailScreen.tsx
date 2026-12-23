@@ -25,6 +25,7 @@ import { LONG_RUNNING_EPISODES } from '../providers/seasonService';
 import { getAnimeDetails, hasDub, resolveAnime, type AnimeDetails } from '../providers/catalogService';
 import { PosterCard } from '../components/PosterCard';
 import { DownloadButton } from '../components/DownloadButton';
+import { pressable } from '../components/pressable';
 import { downloadsSupported, downloadId, startDownload, removeDownload, downloadEpisodes, episodesToDownload } from '../services/downloadService';
 import { useDownloads } from '../services/useDownloads';
 import { hapticLight, hapticMedium, hapticSuccess, hapticSelection } from '../services/hapticsService';
@@ -607,31 +608,13 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
                   };
                   const expanded = expandedEp === ep.id;
                   return (
+                    // Tapping the row (or Enter on a remote) plays; the chevron opens the description.
                     <div
                       key={ep.id}
-                      role="button"
-                      tabIndex={0}
-                      aria-expanded={expanded}
-                      // Tapping the tile opens (or closes) its description; opening
-                      // another one closes this one. Only the thumbnail plays.
-                      onClick={() => { hapticSelection(); openEpisode(ep, !expanded); }}
-                      onKeyDown={e => {
-                        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
-                          e.preventDefault();
-                          openEpisode(ep, !expanded);
-                        }
-                      }}
-                      className={`media-row${expanded ? ' open' : ''}${watchState === 'finished' && !isLastWatched ? ' done' : ''}`}
-                      aria-label={`Episode ${ep.number}${status ? `, ${status}` : ''}`}
+                      {...pressable(`Play episode ${ep.number}${status ? `, ${status}` : ''}`, play)}
+                      className={`media-row episode-row${expanded ? ' open' : ''}${watchState === 'finished' && !isLastWatched ? ' done' : ''}`}
                     >
-                      <div
-                        role="button"
-                        tabIndex={0}
-                        aria-label={`Play episode ${ep.number}`}
-                        onClick={e => { e.stopPropagation(); play(); }}
-                        onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); play(); } }}
-                        className="interactive media-row-thumb"
-                      >
+                      <div className="media-row-thumb">
                         <FadeImage src={info?.thumbnail || shown.banner || shown.poster} alt="" loading="lazy" />
                         <span className="play-mark"><Play size={14} fill="currentColor" /></span>
                         {watchState === 'partial' && <span className="bar"><i style={{ transform: `scaleX(${pct / 100})` }} /></span>}
@@ -650,13 +633,24 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
                         )}
                       </div>
 
-                      {canDownload && playAnime && (
-                        <DownloadButton
-                          record={dl}
-                          onStart={() => { hapticSelection(); startDownload(playAnime, ep, playMode).catch(err => console.warn('[downloads] start failed:', err)); }}
-                          onRemove={() => { hapticLight(); void removeDownload(downloadId(shown.id, ep.id, playMode)); }}
-                        />
-                      )}
+                      <div className="media-row-actions">
+                        {canDownload && playAnime && (
+                          <DownloadButton
+                            record={dl}
+                            onStart={() => { hapticSelection(); startDownload(playAnime, ep, playMode).catch(err => console.warn('[downloads] start failed:', err)); }}
+                            onRemove={() => { hapticLight(); void removeDownload(downloadId(shown.id, ep.id, playMode)); }}
+                          />
+                        )}
+                        <button
+                          type="button"
+                          className="interactive row-more"
+                          aria-expanded={expanded}
+                          aria-label={`Description of episode ${ep.number}`}
+                          onClick={e => { e.stopPropagation(); hapticSelection(); openEpisode(ep, !expanded); }}
+                        >
+                          <ChevronDown size={20} aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
                   );
                 })}

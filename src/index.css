@@ -656,3 +656,10 @@ p { text-wrap: pretty; }
 .btn-primary:hover { background: var(--accent-hover); }
 
 .btn-primary:active { transform: scale(0.96); transition-duration: var(--dur-fast); }
+
+/* Episode rows: the row plays; downloading and the description have their own buttons. */
+.media-row-actions { display: flex; flex-direction: column; align-items: center; gap: 2px; flex-shrink: 0; }
+.row-more { width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; border: none; border-radius: 50%; background: none; color: var(--text-secondary); }
+.row-more[aria-expanded="true"] svg { transform: rotate(180deg); }
+.episode-row .media-row-thumb { transition: transform 0.15s ease-out; }
+.episode-row:active:not(:has(button:active)) .media-row-thumb { transform: scale(0.97); }

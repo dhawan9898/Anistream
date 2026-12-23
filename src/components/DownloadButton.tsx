@@ -9,7 +9,7 @@ interface DownloadButtonProps {
   onRemove: () => void;
 }
 
-const SIZE = 36;
+const SIZE = 44;
 
 export const DownloadButton: React.FC<DownloadButtonProps> = ({ record, onStart, onRemove }) => {
   const state = record?.state;
