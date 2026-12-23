@@ -110,7 +110,7 @@ On Android the native ExoPlayer is used. In a browser, the web player has the sa
 
 ### Prerequisites
 
-- **Node.js 22** (CI uses 22) and npm
+- **Node.js 24** (CI uses 24) and npm
 - **JDK 21** and the **Android SDK** (Android Studio installs both)
 
 ### Command line (Linux / macOS)
