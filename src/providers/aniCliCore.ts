@@ -3,6 +3,7 @@ import { reportError } from '../services/errorReporter.ts';
 import { Capacitor } from '@capacitor/core';
 import { fetchTimed } from 'streamkit/core/http.ts';
 import { resolveHedged } from 'streamkit/providers/hedged.ts';
+import { freshUnlessSlow } from '../services/freshUnlessSlow.ts';
 import { MAX_STALE_MS, isOffline, readPersisted, writePersisted } from '../services/persistentCache.ts';
 import { recordAttempt } from 'streamkit/core/sourceStatus.ts';
 import { isServerDisabled } from './serverSwitch.ts';
@@ -156,6 +157,10 @@ function cached<T>(key: string, ttlMs: number, load: () => Promise<T>): Promise<
 
 const PAGE_TTL_MS = 5 * 60 * 1000;
 const EPISODE_LIST_TTL_MS = 10 * 60 * 1000;
+// A page that takes longer than this shows its saved copy, when that is recent enough, while the new
+// one keeps loading. Episode lists always wait: an old one would hide the newest episode.
+const SLOW_PAGE_MS = 2500;
+const STAND_IN_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 // Headers the dev proxy injects automatically; native requests need them set explicitly.
 const UPSTREAM_HEADERS: Record<string, string> = {
@@ -181,7 +186,7 @@ export function fetchSiteHtml(path: string): Promise<string> {
       throw new Error(`GET ${sitePath} failed with HTTP ${res.status}`);
     }
     return res.text();
-  }));
+  }, undefined, SLOW_PAGE_MS));
 }
 
 // Pull to refresh: browse pages saved before this moment are no longer "fresh", so the next load
@@ -206,14 +211,16 @@ async function loadPersisted(
   load: () => Promise<string>,
   // False for an answer that is not worth keeping (an empty episode list from a site hiccup): it is
   // not saved, and a saved copy, when there is one, is served instead.
-  worthKeeping: (value: string) => boolean = () => true
+  worthKeeping: (value: string) => boolean = () => true,
+  // How long the network may take before the saved copy is shown instead; not set = wait for it.
+  slowMs?: number
 ): Promise<string> {
   const saved = persist ? await readPersisted(key) : null;
   if (saved && Date.now() - saved.savedAt < ttlMs && saved.savedAt >= browseRefreshedAt) return saved.value;
   // No connection: use the saved copy right away instead of waiting for the
   // request to time out.
   if (saved && isOffline() && Date.now() - saved.savedAt < MAX_STALE_MS) return saved.value;
-  try {
+  const loadAndSave = async (): Promise<string> => {
     const fresh = await load();
     if (!worthKeeping(fresh)) {
       if (saved && worthKeeping(saved.value) && Date.now() - saved.savedAt < MAX_STALE_MS) return saved.value;
@@ -221,6 +228,16 @@ async function loadPersisted(
     }
     if (persist) writePersisted(key, fresh);
     return fresh;
+  };
+  try {
+    if (slowMs === undefined) return await loadAndSave();
+    // After a pull to refresh the older copy is not good enough to show early.
+    const usable = saved && saved.savedAt >= browseRefreshedAt && Date.now() - saved.savedAt < STAND_IN_MAX_AGE_MS;
+    const fresh = loadAndSave();
+    const { value, standIn } = await freshUnlessSlow(fresh, usable ? saved.value : null, slowMs);
+    // The memory cache holds the saved copy now: drop it once the new page is in.
+    if (standIn) fresh.then(() => responseCache.delete(key), () => undefined);
+    return value;
   } catch (err) {
     if (saved && Date.now() - saved.savedAt < MAX_STALE_MS) {
       console.warn(`[aniCliCore] ${key} unreachable, serving the saved copy`, err);

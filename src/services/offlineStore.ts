@@ -109,18 +109,18 @@ export async function cachePrune(maxAgeMs: number, maxEntries: number): Promise<
       const tx = db.transaction('cache', 'readwrite');
       const store = tx.objectStore('cache');
       const cutoff = Date.now() - maxAgeMs;
-      const keys: { key: string; savedAt: number }[] = [];
-      const cursor = store.index('savedAt').openCursor();
+      const keys: IDBValidKey[] = [];
+      // Keys only: the saved pages themselves are never loaded, so start-up does not pay for them.
+      const cursor = store.index('savedAt').openKeyCursor();
       cursor.onsuccess = () => {
         const c = cursor.result;
         if (!c) {
           // `keys` is oldest first: drop the overflow from the front.
-          for (let i = 0; i < keys.length - maxEntries; i++) store.delete(keys[i].key);
+          for (let i = 0; i < keys.length - maxEntries; i++) store.delete(keys[i]);
           return;
         }
-        const row = c.value as CacheRow<unknown>;
-        if (row.savedAt < cutoff) c.delete();
-        else keys.push({ key: row.key, savedAt: row.savedAt });
+        if ((c.key as number) < cutoff) store.delete(c.primaryKey);
+        else keys.push(c.primaryKey);
         c.continue();
       };
       tx.oncomplete = () => resolve();
