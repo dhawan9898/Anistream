@@ -365,6 +365,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
             adopted = null;
         }
         switchNotice.hide();
+        if (menus != null) menus.refresh(); // a panel opened meanwhile lists the new stream
     }
 
     void cancelHandover() {
@@ -663,6 +664,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
             return;
         }
         if (videoUrl != null && !videoUrl.isEmpty() && handOverTo(intent, videoUrl)) return;
+        closeMenus(); // its rows belong to what played before
         String referer = intent.getStringExtra("referer");
         String subtitlesJson = intent.getStringExtra("subtitles");
         String qualitiesJson = intent.getStringExtra("qualities");
@@ -846,7 +848,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
             }
         });
         showSpinner(false);
-        if (menus != null) menus.close();
+        closeMenus();
         errorOverlay.setVisibility(View.VISIBLE);
         updateControlParts();
         setControlsVisible(true);
@@ -949,6 +951,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
 
     // `newSeason` is only given when the episode is in another season.
     void enterLoading(String newEpisodeNumber, String newMode, String newSeason) {
+        closeMenus();
         reloadAttemptedKey = null;
         reloadCount = 0;
         pendingResumeMs = -1;
@@ -2064,6 +2067,9 @@ public abstract class PlayerScreen extends AppCompatActivity {
     void showPlaybackError() {
         cancelHandover();
         handler.removeCallbacksAndMessages(null);
+        seekTargetMs = -1; // its seek was among the callbacks just dropped
+        // A stream that got going after all would play unseen behind the message.
+        if (player != null) player.stop();
         showProblem(offlinePlayback ? "This download can't be played." : "This video can't be played right now.",
                 () -> retryFresh(this::retryPlayback));
     }
@@ -2168,9 +2174,10 @@ public abstract class PlayerScreen extends AppCompatActivity {
     };
 
     void seekBy(long deltaMs) {
-        if (player == null) return;
+        // Not opened yet: there is no length to seek in, and the place to resume at would be lost.
+        if (player == null || player.getDuration() <= 0) return;
         resumeGuardMs = -1;
-        long duration = Math.max(player.getDuration(), 0);
+        long duration = player.getDuration();
         long from = seekTargetMs >= 0 ? seekTargetMs : player.getCurrentPosition();
         long target = Math.max(0, Math.min(from + deltaMs, duration));
         long now = android.os.SystemClock.elapsedRealtime();
@@ -2795,7 +2802,9 @@ public abstract class PlayerScreen extends AppCompatActivity {
         btnNextEpisode.setVisibility(View.VISIBLE);
         btnWatchCredits.setVisibility(inOutro ? View.GONE : View.VISIBLE);
         // With "Autoplay Next Episode" off the button just waits to be tapped.
-        boolean goesOn = autoPlayNext && !sleepTimer.stopsAtEnd();
+        // Once it has ended, STATE_ENDED has decided: the sleep timer may have stopped things there.
+        boolean goesOn = autoPlayNext && !sleepTimer.stopsAtEnd()
+                && player != null && player.getPlaybackState() != Player.STATE_ENDED;
         float progress = goesOn
                 ? Math.min(1f, (position - postPlayStartMs) / (float) NEXT_EPISODE_COUNTDOWN_MS)
                 : 0f;
@@ -2863,6 +2872,10 @@ public abstract class PlayerScreen extends AppCompatActivity {
 
     // The panel takes the controls' place; they are back, with a remote on the same button, once it closes.
     private View panelOpenedFrom;
+
+    void closeMenus() {
+        if (menus != null) menus.close();
+    }
 
     void onPanelOpened() {
         panelOpenedFrom = focusedView();
@@ -3492,6 +3505,9 @@ public abstract class PlayerScreen extends AppCompatActivity {
     public void finish() {
         reportProgressNow(); // the app stops listening once it hears "closed"
         notifyClosedOnce();
+        // onStop, which also pauses, can come seconds later: the sound went on over the app.
+        cancelHandover();
+        if (player != null) player.pause();
         super.finish();
     }
 
