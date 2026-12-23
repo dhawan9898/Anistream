@@ -2,6 +2,7 @@
 // copied in Compose by Mangapill's ui/components/Kit.kt), so all three screens look and read alike:
 // a section label, a rounded card, and rows of [icon] title / one-line hint [trailing].
 import React from 'react';
+import { getUpdateState, resetUpdateState, startUpdate, subscribeUpdateState, type AvailableUpdate, type InstallUpdate } from '../core/appUpdate.ts';
 
 export const SettingsSection: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => (
   <section style={{ marginBottom: '26px' }}>
@@ -125,13 +126,7 @@ export const SettingsNote: React.FC<{ children: React.ReactNode; tone?: 'accent'
   </div>
 );
 
-export interface AvailableUpdate {
-  version: string;
-  apkUrl: string;
-  size?: number;
-  releaseNotes?: string;
-  publishedAt?: string;
-}
+export type { AvailableUpdate };
 
 export interface UpdateRowsProps {
   appName: string;
@@ -140,7 +135,7 @@ export interface UpdateRowsProps {
   installIcon: React.ReactNode;
   check: () => Promise<AvailableUpdate | null>;
   /** Downloads the APK in the app and opens Android's installer. */
-  install: (apkUrl: string, onProgress: (percent: number) => void, size?: number) => Promise<void>;
+  install: InstallUpdate;
   /** Hands the APK to the phone's browser; offered when `install` fails. */
   openInBrowser: (apkUrl: string) => Promise<void>;
   onTap?: () => void;
@@ -150,44 +145,40 @@ export interface UpdateRowsProps {
 export const UpdateRows: React.FC<UpdateRowsProps> = ({ appName, version, icon, installIcon, check, install, openInBrowser, onTap }) => {
   const [info, setInfo] = React.useState<AvailableUpdate | null>(null);
   const [checking, setChecking] = React.useState(false);
-  /** Percent downloaded while an update is being fetched, else null. */
-  const [progress, setProgress] = React.useState<number | null>(null);
-  const [failed, setFailed] = React.useState(false);
-  const installing = progress !== null;
-  const [status, setStatus] = React.useState<{ text: string; tone: 'accent' | 'danger' | 'plain' } | null>(null);
+  // Shared with the Home banner: an update started there shows its progress here.
+  const update = React.useSyncExternalStore(subscribeUpdateState, getUpdateState, getUpdateState);
+  const installing = update.phase === 'downloading';
+  const progress = update.phase === 'downloading' ? update.percent : 0;
+  const failed = update.phase === 'failed';
+  const [note, setNote] = React.useState<{ text: string; tone: 'accent' | 'danger' | 'plain' } | null>(null);
+  const status = note
+    ?? (update.phase === 'failed' ? { text: `Update failed: ${update.message}`, tone: 'danger' as const }
+      : update.phase === 'waiting' ? { text: 'Downloaded. The install screen opens when you are back in the app.', tone: 'accent' as const }
+      : update.phase === 'confirm' ? { text: 'Downloaded. Confirm the update when Android asks.', tone: 'accent' as const }
+      : null);
 
   const runCheck = async () => {
     if (checking || installing) return;
     onTap?.();
     setChecking(true);
-    setFailed(false);
-    setStatus(null);
+    setNote(null);
+    resetUpdateState();
     try {
       const found = await check();
       setInfo(found);
-      setStatus(found ? null : { text: `${appName} is up to date.`, tone: 'plain' });
+      setNote(found ? null : { text: `${appName} is up to date.`, tone: 'plain' });
     } catch (err) {
-      setStatus({ text: `Could not check for updates: ${err instanceof Error ? err.message : 'network error'}`, tone: 'danger' });
+      setNote({ text: `Could not check for updates: ${err instanceof Error ? err.message : 'network error'}`, tone: 'danger' });
     } finally {
       setChecking(false);
     }
   };
 
-  const runInstall = async () => {
+  const runInstall = () => {
     if (!info || installing) return;
     onTap?.();
-    setProgress(0);
-    setFailed(false);
-    setStatus(null);
-    try {
-      await install(info.apkUrl, setProgress, info.size);
-      setStatus({ text: 'Downloaded. Confirm the update when Android asks.', tone: 'accent' });
-    } catch (err) {
-      setFailed(true);
-      setStatus({ text: `Update failed: ${err instanceof Error ? err.message : 'unknown error'}`, tone: 'danger' });
-    } finally {
-      setProgress(null);
-    }
+    setNote(null);
+    void startUpdate(info, install);
   };
 
   const runBrowser = async () => {
@@ -195,9 +186,9 @@ export const UpdateRows: React.FC<UpdateRowsProps> = ({ appName, version, icon, 
     onTap?.();
     try {
       await openInBrowser(info.apkUrl);
-      setStatus({ text: 'Downloading in your browser. Open the file when it finishes to update.', tone: 'accent' });
+      setNote({ text: 'Downloading in your browser. Open the file when it finishes to update.', tone: 'accent' });
     } catch (err) {
-      setStatus({ text: `Could not open the download: ${err instanceof Error ? err.message : 'unknown error'}`, tone: 'danger' });
+      setNote({ text: `Could not open the download: ${err instanceof Error ? err.message : 'unknown error'}`, tone: 'danger' });
     }
   };
 
@@ -237,7 +228,7 @@ export const UpdateRows: React.FC<UpdateRowsProps> = ({ appName, version, icon, 
             style={{ width: '100%', padding: '11px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
           >
             {installIcon}
-            {installing ? `Downloading… ${Math.round(progress)}%` : 'Download & update'}
+            {installing ? `Downloading… ${Math.round(progress)}%` : update.phase === 'confirm' || update.phase === 'waiting' ? 'Open the install screen' : 'Download & update'}
           </button>
           {failed && (
             <button className="interactive" onClick={runBrowser} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '11px', fontSize: '13px', fontWeight: 600, color: 'var(--accent-primary)' }}>

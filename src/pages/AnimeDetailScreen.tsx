@@ -24,7 +24,7 @@ import { LONG_RUNNING_EPISODES } from '../providers/seasonService';
 import { getAnimeDetails, hasDub, resolveAnime, type AnimeDetails } from '../providers/catalogService';
 import { PosterCard } from '../components/PosterCard';
 import { DownloadButton } from '../components/DownloadButton';
-import { downloadsSupported, downloadId, startDownload, removeDownload, downloadEpisodes, episodesToDownload } from '../services/downloadService';
+import { downloadsSupported, downloadId, startDownload, removeDownload, pauseDownload, resumeDownload, downloadEpisodes, episodesToDownload } from '../services/downloadService';
 import { useDownloads } from '../services/useDownloads';
 import { hapticLight, hapticMedium, hapticSuccess, hapticSelection } from '../services/hapticsService';
 import { Download as DownloadIcon } from 'lucide-react';
@@ -89,7 +89,6 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
   // A short note when the sibling app is not installed.
   const [crossNote, setCrossNote] = useState<string | null>(null);
   // A season download in progress: how many episodes were handed to the downloader so far.
-  const [bulk, setBulk] = useState<{ done: number; total: number } | null>(null);
   // Whether an English dub exists: undefined until known (the option stays
   // visible meanwhile), false hides it everywhere.
   const [dubAvailable, setDubAvailable] = useState<boolean | undefined>(
@@ -551,22 +550,18 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
                 {/* Download the whole season (or the range shown), one episode after another. */}
                 {canDownload && playAnime && (() => {
                   const left = episodesToDownload(shown.id, listEpisodes, playMode);
-                  if (left === 0 && !bulk) return null;
+                  if (left === 0) return null;
                   return (
                     <button
                       onClick={() => {
-                        if (bulk) return;
                         hapticSelection();
-                        setBulk({ done: 0, total: left });
-                        void downloadEpisodes(playAnime, listEpisodes, playMode, (done, total) => setBulk({ done, total }))
-                          .finally(() => setBulk(null));
+                        void downloadEpisodes(playAnime, listEpisodes, playMode);
                       }}
-                      disabled={!!bulk}
                       className="interactive glass-pill"
                       style={{ alignSelf: 'flex-start', marginBottom: '8px', padding: '8px 14px', borderRadius: 'var(--radius-pill)', fontSize: '13px', fontWeight: 700, color: 'var(--text-primary)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                     >
                       <DownloadIcon size={15} aria-hidden="true" />
-                      {bulk ? `Starting downloads ${bulk.done}/${bulk.total}…` : `Download ${left} episode${left === 1 ? '' : 's'}`}
+                      {`Download ${left} episode${left === 1 ? '' : 's'}`}
                     </button>
                   );
                 })()}
@@ -653,6 +648,8 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
                         <DownloadButton
                           record={dl}
                           onStart={() => { hapticSelection(); startDownload(playAnime, ep, playMode).catch(err => console.warn('[downloads] start failed:', err)); }}
+                          onPause={() => { hapticLight(); void pauseDownload(downloadId(shown.id, ep.id, playMode)); }}
+                          onResume={() => { hapticLight(); void resumeDownload(downloadId(shown.id, ep.id, playMode)); }}
                           onRemove={() => { hapticLight(); void removeDownload(downloadId(shown.id, ep.id, playMode)); }}
                         />
                       )}

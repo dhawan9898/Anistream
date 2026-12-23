@@ -1,5 +1,5 @@
-// sync-native.mjs - Copies the native pieces shared by both apps (the player's
-// drawables and the thumbnail-sprite parser) into an Android project, stamping
+// sync-native.mjs - Copies the native pieces shared by both apps (player helpers,
+// downloads, the updater and their resources) into an Android project, stamping
 // the app's package name into the Java sources.
 //
 // CLI:   node sync-native.mjs --package com.example.app --java <dir> --res <dir> [--check true]
@@ -18,11 +18,13 @@ export function sharedNativeFiles(packageName) {
       content: readFileSync(join(here, 'java', f), 'utf8').replaceAll('__APP_PACKAGE__', packageName)
     });
   }
-  for (const f of readdirSync(join(here, 'res/drawable'))) {
-    files.push({
-      to: (_javaDir, resDir) => join(resDir, 'drawable', f),
-      content: readFileSync(join(here, 'res/drawable', f), 'utf8')
-    });
+  for (const dir of readdirSync(join(here, 'res'))) {
+    for (const f of readdirSync(join(here, 'res', dir))) {
+      files.push({
+        to: (_javaDir, resDir) => join(resDir, dir, f),
+        content: readFileSync(join(here, 'res', dir, f), 'utf8')
+      });
+    }
   }
   return files;
 }
