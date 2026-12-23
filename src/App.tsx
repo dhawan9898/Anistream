@@ -1124,6 +1124,7 @@ export const App: React.FC = () => {
           className="whats-new-scrim"
           role="dialog"
           aria-modal="true"
+          data-modal-root="true"
           aria-labelledby="whats-new-title"
           onClick={dismissWhatsNew}
         >

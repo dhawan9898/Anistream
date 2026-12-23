@@ -1,6 +1,6 @@
 // GenreOnboarding.tsx - First launch: "What do you like?" Picked genres seed the personal rails until
 // the viewer's own history takes over. Skippable; asked once.
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
 import { useDialogFocus } from './useDialogFocus.ts';
 
@@ -18,14 +18,25 @@ const MAX_PICKS = 5;
 export const GenreOnboarding: React.FC<GenreOnboardingProps> = ({ open, appName, genres, onDone }) => {
   const [picked, setPicked] = useState<string[]>([]);
   const ref = useDialogFocus<HTMLDivElement>(open);
+  // Nothing behind the sheet can take focus: a TV remote's arrows otherwise wandered off to the
+  // screen underneath and could not get back to Skip.
+  const scrim = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = scrim.current;
+    if (!open || !el?.parentElement) return;
+    const behind = Array.from(el.parentElement.children).filter((c): c is HTMLElement => c !== el && c instanceof HTMLElement && !c.inert);
+    behind.forEach(c => { c.inert = true; });
+    return () => behind.forEach(c => { c.inert = false; });
+  }, [open]);
   if (!open) return null;
   const toggle = (id: string) => setPicked(p => (p.includes(id) ? p.filter(x => x !== id) : p.length >= MAX_PICKS ? p : [...p, id]));
   return (
-    <div className="onboarding-scrim" style={{ position: 'fixed', inset: 0, zIndex: 300, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
+    <div ref={scrim} className="onboarding-scrim" style={{ position: 'fixed', inset: 0, zIndex: 300, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
       <div
         ref={ref}
         role="dialog"
         aria-modal="true"
+        data-modal-root="true"
         aria-labelledby="onboarding-title"
         className="animate-fade-in onboarding-sheet"
         style={{
