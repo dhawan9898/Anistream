@@ -4,7 +4,7 @@ import React, { useEffect, useState, useRef } from 'react';
 import {
   PlayCircle, SkipForward, Rewind, Captions,
   Info, Bookmark, Clock, Loader2, Vibrate, Droplets,
-  RefreshCw, DownloadCloud, Bug, Upload, Download, ChevronRight, Wind, ThumbsDown, Activity, AlertTriangle, ChevronDown, Wifi
+  RefreshCw, DownloadCloud, Bug, Upload, Download, ChevronRight, Wind, ThumbsDown, Activity, ShieldCheck, AlertTriangle, ChevronDown, Wifi
 } from 'lucide-react';
 import { getReduceMotion, setReduceMotion } from 'streamkit/core/motion.ts';
 import { clearDismissed, getDismissed } from 'streamkit/core/dismissed.ts';
@@ -14,7 +14,7 @@ import { SettingsSection, SettingsRow, ChoiceRow, Switch, RowValue, SettingsNote
 import { getDownloadSettings, setDownloadSettings } from '../services/downloadService';
 import { STORAGE_LIMITS } from 'streamkit/core/downloadQueue.ts';
 import {
-  getUserPreferences, saveUserPreferences, clearWatchHistory,
+  getUserPreferences, saveUserPreferences, clearWatchHistory, clearBookmarks, subscribeLibraryChanges,
   getWatchHistory, getBookmarks, exportBackup, importBackup,
   type UserPreferences
 } from '../services/historyService';
@@ -23,7 +23,6 @@ import { AccountAvatarButton } from '../components/AccountAvatarButton.tsx';
 import { DownloadsPlugin } from '../plugins/downloadsPlugin';
 import { THEME_OPTIONS, type ThemeMode } from '../services/themeService';
 import { getGlassStyle, setGlassStyle } from '../services/glassService';
-import { Preferences } from '@capacitor/preferences';
 import { ConfirmModal } from 'streamkit/ui/ConfirmModal.tsx';
 import {
   hapticToggle,
@@ -39,7 +38,7 @@ import {
 import { SourceStatusList } from 'streamkit/ui/SourceStatusList.tsx';
 import { readSourceStatus } from 'streamkit/core/sourceStatus.ts';
 import { SOURCE_STATUS_KEY } from '../providers/aniCliCore';
-import { clearRecentProblems, recentProblems } from '../services/errorReporter';
+import { clearRecentProblems, errorReportsOn, recentProblems, setErrorReportsOn } from '../services/errorReporter';
 
 const QUALITIES = [
   { id: 'Auto', label: 'Auto' }, { id: '1080p', label: '1080p' }, { id: '720p', label: '720p' }, { id: '480p', label: '480p' }
@@ -73,16 +72,26 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
   const [showSources, setShowSources] = useState(false);
   const [showProblems, setShowProblems] = useState(false);
   const [problems, setProblems] = useState(recentProblems);
+  const [reports, setReports] = useState(errorReportsOn);
   const [clearing, setClearing] = useState<boolean>(false);
   const [confirmingClearHistory, setConfirmingClearHistory] = useState<boolean>(false);
   const [confirmingClearBookmarks, setConfirmingClearBookmarks] = useState<boolean>(false);
 
-  // Counts are re-read whenever the tab is opened.
+  // Settings and counts are re-read whenever the tab is opened, and when a sync changes them.
   useEffect(() => {
     if (!active) return;
-    getUserPreferences().then(setPrefs);
-    getWatchHistory().then(list => setHistoryCount(list.length));
-    getBookmarks().then(list => setBookmarkCount(list.length));
+    let cancelled = false;
+    const load = () => {
+      void Promise.all([getUserPreferences(), getWatchHistory(), getBookmarks()]).then(([p, history, bookmarks]) => {
+        if (cancelled) return;
+        setPrefs(p);
+        setHistoryCount(history.length);
+        setBookmarkCount(bookmarks.length);
+      });
+    };
+    load();
+    const unsubscribe = subscribeLibraryChanges(load);
+    return () => { cancelled = true; unsubscribe(); };
   }, [active]);
 
   // Crash reporting & backup
@@ -169,7 +178,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
 
   const handleClearBookmarks = async () => {
     setConfirmingClearBookmarks(false);
-    await Preferences.remove({ key: 'anistream_bookmarks' });
+    await clearBookmarks();
     setBookmarkCount(0);
     hapticSuccess();
   };
@@ -355,6 +364,17 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
           />
           {backupStatus && <SettingsNote>{backupStatus}</SettingsNote>}
           <input ref={fileInputRef} type="file" accept=".json" style={{ display: 'none' }} onChange={handleImportFile} />
+        </SettingsSection>
+
+        <SettingsSection title="Privacy">
+          <SettingsRow
+            first
+            icon={<ShieldCheck size={18} />}
+            title="Send Error Reports"
+            hint="Tells the developer what failed, without titles or your account"
+            onClick={toggle(reports, () => { setErrorReportsOn(!reports); setReports(!reports); })}
+            trailing={<Switch on={reports} label="Send Error Reports" />}
+          />
         </SettingsSection>
 
         <SettingsSection title="About">

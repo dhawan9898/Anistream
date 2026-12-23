@@ -14,6 +14,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(DownloadsPlugin.class);
         registerPlugin(CrossAppPlugin.class);
         registerPlugin(FullScreenPlugin.class);
+        registerPlugin(LibraryStorePlugin.class);
         super.onCreate(savedInstanceState);
         RendererRecovery.install(this);
         // Opened from a link (MangaPill's "Watch the anime"): search for that title (not again when recreated).

@@ -2,6 +2,8 @@
 import { Preferences } from '@capacitor/preferences';
 import type { AnimeItem } from '../providers/aniCliCore';
 import { createSerialQueue, createChangeNotifier, parseValidatedList } from 'streamkit/core/library.ts';
+import { checkSpace, createRecordCollection, libraryDb, newestOf, phoneIsFull, type LibraryDb, type RecordCollection } from 'streamkit/core/libraryStore.ts';
+import { isStorageFull, setSaveFailing } from 'streamkit/core/storageAlert.ts';
 
 export interface WatchHistoryItem {
   animeId: string;
@@ -37,7 +39,12 @@ const HISTORY_KEY = 'anistream_watch_history';
 const BOOKMARKS_KEY = 'anistream_bookmarks';
 const PREFERENCES_KEY = 'anistream_preferences';
 const EPISODE_LOG_KEY = 'anistream_episode_log';
-const EPISODE_LOG_MAX = 300;
+
+/** Titles and episodes kept, and what app versions up to 11.30 kept (cloudAccount.ts needs both). */
+export const HISTORY_MAX = 1000;
+export const HISTORY_MAX_OLD = 30;
+export const EPISODES_MAX = 2000;
+export const EPISODES_MAX_OLD = 300;
 
 // How far into one episode the viewer got. Kept for every episode watched
 // (not just the latest per title) so the episode list can show what has been
@@ -73,11 +80,11 @@ const serialized = createSerialQueue();
 // page's Resume button, the Library) stay mounted underneath the player, so
 // they subscribe here instead of only reading storage once on mount - which
 // left "Resume E3" showing after the user had already watched E4.
-const library = createChangeNotifier(err => console.error('Library change listener failed:', err));
+const changes = createChangeNotifier(err => console.error('Library change listener failed:', err));
 
-export const subscribeLibraryChanges = library.subscribe;
-export const setPlaybackActive = library.setPlaybackActive;
-const notifyLibraryChanged = library.notify;
+export const subscribeLibraryChanges = changes.subscribe;
+export const setPlaybackActive = changes.setPlaybackActive;
+const notifyLibraryChanged = changes.notify;
 const parseList = parseValidatedList;
 
 // Real episode ids are numeric. Older builds saved "<slug>-ep-N" ids for
@@ -93,6 +100,96 @@ const isAnimeItem = (value: unknown): boolean => {
   const a = value as Partial<AnimeItem> | null;
   return !!a && typeof a.id === 'string' && typeof a.title === 'string';
 };
+
+// ---- storage
+//
+// On the phone, history and the episode log live in a database (streamkit/core/libraryStore.ts) and
+// are kept in memory while the app runs. The newest entries are also in Preferences: the home-screen
+// widget reads them there, and they are what is left if the database cannot be opened. Everything
+// else is in Preferences only, and in a browser all of it is.
+
+// Full storage is shown to the viewer (StorageAlert) and is not an error of whoever was saving.
+let storeFailed = false;
+
+async function store(key: string, value: string | null): Promise<void> {
+  try {
+    if (value === null) await Preferences.remove({ key }); else await Preferences.set({ key, value });
+    setSaveFailing(key, false);
+  } catch (e) {
+    if (!isStorageFull(e)) throw e;
+    storeFailed = true;
+    setSaveFailing(key, true);
+  }
+  checkSpace();
+}
+
+const logKey = (h: Pick<WatchHistoryItem, 'animeId' | 'episodeId'>) => `${h.animeId}|${h.episodeId}`;
+const savedAt = (h: WatchHistoryItem) => Number(h.updatedAt) || 0;
+const byTitle = { key: (h: WatchHistoryItem) => h.animeId, at: savedAt };
+const byEpisode = { key: logKey, at: savedAt };
+
+async function readPreferencesList(key: string): Promise<WatchHistoryItem[]> {
+  try {
+    const { value } = await Preferences.get({ key });
+    return parseList<WatchHistoryItem>(value, isHistoryItem);
+  } catch (err) {
+    console.error(`Failed to load ${key}:`, err);
+    return [];
+  }
+}
+
+interface Library {
+  history: WatchHistoryItem[];
+  log: WatchHistoryItem[];
+  historyRecords: RecordCollection<WatchHistoryItem>;
+  logRecords: RecordCollection<WatchHistoryItem>;
+}
+// Set once the database is open; null where there is none, or when it cannot be read.
+let library: Library | null = null;
+let opening: Promise<void> | null = null;
+
+/** Opens the database once and adds the newest entries from Preferences to what it holds. */
+export function openLibrary(db: LibraryDb | null = libraryDb()): Promise<void> {
+  opening ??= (async () => {
+    if (!db) return;
+    const historyRecords = createRecordCollection<WatchHistoryItem>(db, { collection: 'history', isValid: isHistoryItem, ...byTitle });
+    const logRecords = createRecordCollection<WatchHistoryItem>(db, { collection: 'episodes', isValid: isHistoryItem, ...byEpisode });
+    const [history, log, recent, recentLog] = await Promise.all([
+      historyRecords.load(), logRecords.load(), readPreferencesList(HISTORY_KEY), readPreferencesList(EPISODE_LOG_KEY)
+    ]);
+    if (!history || !log) return;
+    library = { history: newestOf(byTitle, recent, history), log: newestOf(byEpisode, recentLog, log), historyRecords, logRecords };
+    await Promise.all([historyRecords.save(library.history), logRecords.save(library.log)]).catch(err => console.error('Failed to move the history:', err));
+  })();
+  return opening;
+}
+
+/** Whether history is in the database now, and not only its newest titles in Preferences. */
+export const libraryInDatabase = (): boolean => library !== null;
+
+const FULL = 'Your phone is full. Free up space, then sync again.';
+
+/** Resolves once everything is stored for good; rejects when the phone has no room for it. */
+export async function libraryStored(): Promise<void> {
+  if (await phoneIsFull()) throw new Error(FULL);
+  await Promise.all([library?.historyRecords.stored(), library?.logRecords.stored()]);
+}
+
+const unlessFull = (e: unknown) => { if (!isStorageFull(e)) throw e; };
+
+async function writeHistory(list: WatchHistoryItem[]): Promise<void> {
+  const kept = list.slice(0, HISTORY_MAX);
+  if (library) library.history = kept;
+  await store(HISTORY_KEY, JSON.stringify(library ? kept.slice(0, HISTORY_MAX_OLD) : kept));
+  await library?.historyRecords.save(kept).catch(unlessFull);
+}
+
+async function writeEpisodeLog(list: WatchHistoryItem[]): Promise<void> {
+  const kept = list.slice(0, EPISODES_MAX);
+  if (library) library.log = kept;
+  await store(EPISODE_LOG_KEY, JSON.stringify(library ? kept.slice(0, EPISODES_MAX_OLD) : kept));
+  await library?.logRecords.save(kept).catch(unlessFull);
+}
 
 // Progress ticks are coalesced: while a write is in flight only the newest
 // pending tick is kept, instead of queueing one full rewrite per second.
@@ -110,11 +207,7 @@ export function saveWatchProgress(item: WatchHistoryItem): Promise<void> {
       const list = await getWatchHistory();
       const filtered = list.filter(h => h.animeId !== latest.animeId);
       filtered.unshift(latest); // Put most recent first
-      const trimmed = filtered.slice(0, 30); // Keep last 30
-      await Preferences.set({
-        key: HISTORY_KEY,
-        value: JSON.stringify(trimmed)
-      });
+      await writeHistory(filtered);
       await recordEpisode(latest);
       notifyLibraryChanged(false);
     } catch (err) {
@@ -126,15 +219,9 @@ export function saveWatchProgress(item: WatchHistoryItem): Promise<void> {
 // Every episode ever watched, one entry per title + episode, newest first.
 // (HISTORY_KEY keeps only the latest episode per title for Continue Watching.)
 async function readEpisodeLog(): Promise<WatchHistoryItem[]> {
-  try {
-    const { value } = await Preferences.get({ key: EPISODE_LOG_KEY });
-    return parseList<WatchHistoryItem>(value, isHistoryItem);
-  } catch {
-    return [];
-  }
+  await openLibrary();
+  return library ? library.log : readPreferencesList(EPISODE_LOG_KEY);
 }
-
-const logKey = (h: Pick<WatchHistoryItem, 'animeId' | 'episodeId'>) => `${h.animeId}|${h.episodeId}`;
 
 // Progress arrives every few seconds; the (larger) episode log is only
 // rewritten every LOG_WRITE_INTERVAL_MS or when the episode changes. The
@@ -152,7 +239,7 @@ async function recordEpisode(item: WatchHistoryItem): Promise<void> {
   lastLogWrite = now;
   const log = (await readEpisodeLog()).filter(h => logKey(h) !== logKey(item));
   log.unshift(item);
-  await Preferences.set({ key: EPISODE_LOG_KEY, value: JSON.stringify(log.slice(0, EPISODE_LOG_MAX)) });
+  await writeEpisodeLog(log);
 }
 
 // All watched episodes for the Library. Entries from before the log existed
@@ -181,20 +268,16 @@ export async function getEpisodeProgress(animeId: string): Promise<Record<string
 }
 
 export async function getWatchHistory(): Promise<WatchHistoryItem[]> {
-  try {
-    const { value } = await Preferences.get({ key: HISTORY_KEY });
-    return parseList<WatchHistoryItem>(value, isHistoryItem);
-  } catch (err) {
-    console.error("Failed to load history:", err);
-  }
-  return [];
+  await openLibrary();
+  return library ? library.history : readPreferencesList(HISTORY_KEY);
 }
 
 export function clearWatchHistory(): Promise<void> {
   pendingProgress = null;
   return serialized(async () => {
-    await Preferences.remove({ key: HISTORY_KEY });
-    await Preferences.remove({ key: EPISODE_LOG_KEY });
+    await openLibrary();
+    await writeHistory([]);
+    await writeEpisodeLog([]);
     await Preferences.remove({ key: 'anistream_episode_progress' });
     notifyLibraryChanged();
   });
@@ -206,12 +289,9 @@ export function removeWatchHistoryItem(animeId: string): Promise<WatchHistoryIte
   return serialized(async () => {
     const list = await getWatchHistory();
     const filtered = list.filter(h => h.animeId !== animeId);
-    await Preferences.set({
-      key: HISTORY_KEY,
-      value: JSON.stringify(filtered)
-    });
+    await writeHistory(filtered);
     const log = (await readEpisodeLog()).filter(h => h.animeId !== animeId);
-    await Preferences.set({ key: EPISODE_LOG_KEY, value: JSON.stringify(log) });
+    await writeEpisodeLog(log);
     notifyLibraryChanged();
     return filtered;
   });
@@ -245,12 +325,16 @@ export function toggleBookmark(anime: AnimeItem, ...aliases: AnimeItem[]): Promi
     const same = [anime, ...aliases];
     const exists = bookmarks.some(b => isSameTitle(b, same));
     const updated = exists ? bookmarks.filter(b => !isSameTitle(b, same)) : [...bookmarks, anime];
-    await Preferences.set({
-      key: BOOKMARKS_KEY,
-      value: JSON.stringify(updated)
-    });
+    await store(BOOKMARKS_KEY, JSON.stringify(updated));
     notifyLibraryChanged();
     return !exists;
+  });
+}
+
+export function clearBookmarks(): Promise<void> {
+  return serialized(async () => {
+    await store(BOOKMARKS_KEY, null);
+    notifyLibraryChanged();
   });
 }
 
@@ -311,10 +395,8 @@ export function saveUserPreferences(prefs: Partial<UserPreferences>): Promise<vo
   return serialized(async () => {
     const current = await getUserPreferences();
     const updated = { ...current, ...prefs };
-    await Preferences.set({
-      key: PREFERENCES_KEY,
-      value: JSON.stringify(updated)
-    });
+    await store(PREFERENCES_KEY, JSON.stringify(updated));
+    notifyLibraryChanged(false); // reaches the other devices like every other change
   });
 }
 
@@ -365,7 +447,8 @@ export function saveTitlePreferredMode(animeId: string, mode: 'sub' | 'dub'): Pr
       const map = parseTitleModes(value);
       if (map[animeId] === mode) return;
       map[animeId] = mode;
-      await Preferences.set({ key: TITLE_MODES_KEY, value: JSON.stringify(map) });
+      await store(TITLE_MODES_KEY, JSON.stringify(map));
+      notifyLibraryChanged(false);
     } catch { /* not remembered this time */ }
   });
 }
@@ -381,7 +464,8 @@ export interface AniStreamBackupData {
   episodeLog?: WatchHistoryItem[];
 }
 
-export async function exportBackup(): Promise<string> {
+/** What a backup and the cloud copy hold. Read only: these are the lists in use. */
+export async function librarySnapshot() {
   const [history, bookmarks, preferences] = await Promise.all([
     getWatchHistory(),
     getBookmarks(),
@@ -396,26 +480,38 @@ export async function exportBackup(): Promise<string> {
 
   const episodeLog = await readEpisodeLog();
 
-  const data: AniStreamBackupData = {
-    version: 1,
-    app: 'AniStream',
-    exportedAt: Date.now(),
-    history,
-    bookmarks,
-    preferences,
-    titleModes,
-    episodeLog
-  };
+  return { history, bookmarks, preferences, titleModes, episodeLog };
+}
+
+export async function exportBackup(): Promise<string> {
+  const data: AniStreamBackupData = { version: 1, app: 'AniStream', exportedAt: Date.now(), ...await librarySnapshot() };
   return JSON.stringify(data, null, 2);
 }
 
+// Restoring a backup file adds to what is here: replacing it would take everything newer than the file
+// off this phone and, through sync, off the others.
 // Runs on the same queue as every other write: cloud sync imports while progress is being saved,
 // and the two read-modify-writes used to interleave.
 export function importBackup(jsonStr: string): Promise<boolean> {
   return serialized(() => importBackupNow(jsonStr));
 }
 
-async function importBackupNow(jsonStr: string): Promise<boolean> {
+/**
+ * Applies a cloud sync's merged state, unless the library is no longer the one it was merged from
+ * (`isCurrent` says no): then nothing is written and the answer is false.
+ */
+export function applySyncedState(state: Partial<AniStreamBackupData>, isCurrent: (now: Record<string, unknown>) => boolean): Promise<boolean> {
+  return serialized(async () => {
+    if (!isCurrent(await librarySnapshot())) return false;
+    storeFailed = false;
+    await importBackupNow(JSON.stringify({ app: 'AniStream', ...state }), true);
+    if (storeFailed) throw new Error(FULL);
+    await libraryStored();
+    return true;
+  });
+}
+
+async function importBackupNow(jsonStr: string, replace = false): Promise<boolean> {
   try {
     const data = JSON.parse(jsonStr) as Partial<AniStreamBackupData>;
     if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
@@ -424,27 +520,31 @@ async function importBackupNow(jsonStr: string): Promise<boolean> {
     }
 
     if (Array.isArray(data.history)) {
-      const valid = data.history.filter(isHistoryItem);
-      await Preferences.set({ key: HISTORY_KEY, value: JSON.stringify(valid) });
+      const inFile = data.history.filter(isHistoryItem);
+      await openLibrary();
+      await writeHistory(replace ? inFile : newestOf(byTitle, await getWatchHistory(), inFile));
     }
 
     if (Array.isArray(data.bookmarks)) {
-      const valid = data.bookmarks.filter(isAnimeItem);
-      await Preferences.set({ key: BOOKMARKS_KEY, value: JSON.stringify(valid) });
+      const here = replace ? [] : await getBookmarks();
+      const valid = [...here, ...data.bookmarks.filter(isAnimeItem).filter(a => !here.some(b => b.id === a.id))];
+      await store(BOOKMARKS_KEY, JSON.stringify(valid));
     }
 
     if (data.preferences && typeof data.preferences === 'object') {
-      await Preferences.set({ key: PREFERENCES_KEY, value: JSON.stringify(sanitizePreferences(data.preferences)) });
+      await store(PREFERENCES_KEY, JSON.stringify(sanitizePreferences(data.preferences)));
     }
 
     if (data.titleModes && typeof data.titleModes === 'object') {
-      await Preferences.set({ key: TITLE_MODES_KEY, value: JSON.stringify(parseTitleModes(JSON.stringify(data.titleModes))) });
+      const { value } = replace ? { value: null } : await Preferences.get({ key: TITLE_MODES_KEY });
+      await store(TITLE_MODES_KEY, JSON.stringify({ ...parseTitleModes(value), ...parseTitleModes(JSON.stringify(data.titleModes)) }));
     }
 
     // The log is a list of history entries (older backups typed it as a map; those are dropped).
     if (Array.isArray(data.episodeLog)) {
-      const valid = (data.episodeLog as unknown[]).filter(isHistoryItem).slice(0, EPISODE_LOG_MAX);
-      await Preferences.set({ key: EPISODE_LOG_KEY, value: JSON.stringify(valid) });
+      const inFile = (data.episodeLog as unknown[]).filter(isHistoryItem) as WatchHistoryItem[];
+      await openLibrary();
+      await writeEpisodeLog(replace ? inFile : newestOf(byEpisode, await readEpisodeLog(), inFile));
     }
 
     notifyLibraryChanged();

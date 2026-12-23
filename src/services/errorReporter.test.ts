@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { _resetErrorReporterForTests, configureErrorReporter, fingerprintOf, flush, reportError, scrubUrls } from './errorReporter.ts';
+import { _resetErrorReporterForTests, anonymous, configureErrorReporter, errorReportsOn, fingerprintOf, flush, reportError, scrubUrls, setErrorReportsOn } from './errorReporter.ts';
 
 afterEach(() => _resetErrorReporterForTests());
 
@@ -11,7 +11,6 @@ function setup(opts: { ok?: boolean; online?: boolean } = {}) {
   let ok = opts.ok ?? true;
   configureErrorReporter({
     app: 'anistream', url: 'https://project.supabase.test', anonKey: 'k'.repeat(40), version: '2.0.1', device: 'android (Android 17; SM-S928U1)',
-    accessToken: () => 'user-token',
     storage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => { store.set(k, v); }, removeItem: k => { store.delete(k); } },
     fetchImpl: (async (_url: unknown, init?: RequestInit) => {
       if (!ok) throw new Error('offline');
@@ -44,7 +43,7 @@ test('the same error is sent once per session, later sightings are counted', asy
   assert.equal(sent[0][0].kind, 'provider');
 });
 
-test('reports wait while offline and go out later; the user token is sent when signed in', async () => {
+test('reports wait while offline and go out later, without an account', async () => {
   const { sent, store, setOk, headers } = setup({ ok: false });
   reportError('crash', new Error('boom'));
   await flush();
@@ -53,7 +52,7 @@ test('reports wait while offline and go out later; the user token is sent when s
   setOk(true);
   await flush();
   assert.equal(sent[0][0].message, 'boom');
-  assert.equal(headers[0].Authorization, 'Bearer user-token');
+  assert.equal(headers[0].Authorization, `Bearer ${'k'.repeat(40)}`);
   assert.equal(store.get('anistream_error_queue'), undefined, 'queue emptied once sent');
 });
 
@@ -68,4 +67,37 @@ test('nothing is sent before the reporter is configured, and a reporting failure
   circular.self = circular;
   setup();
   assert.doesNotThrow(() => reportError('error', circular as unknown as Error, circular));
+});
+
+test('a report does not say what was being watched', async () => {
+  const { sent } = setup();
+  reportError('provider', new Error('No stream for Some Film at https://site.example/watch/some-film-2024-1234/ep/7'), {
+    title: 'Some Film', id: 1234, season: 1, episode: 7, provider: 'abc', url: 'https://api.themoviedb.org/3/tv/1234/season/1', nested: { title: 'Some Film', note: 'Some Film failed' }
+  });
+  await flush();
+  const body = JSON.stringify(sent);
+  assert.ok(!/Some Film|some-film|1234/.test(body), body);
+  assert.equal(sent[0][0].message, 'No stream for [title] at https://site.example/watch/#/ep/#');
+  assert.equal((sent[0][0].context as { provider: string }).provider, 'abc');
+});
+
+test('links keep the site and the kind of page; stack traces stay readable', () => {
+  assert.equal(anonymous('HTTP 404 from api.themoviedb.org/3/tv/12/season/1'), 'HTTP 404 from api.themoviedb.org/3/tv/#/season/#');
+  assert.equal(anonymous('at x (https://localhost/assets/index-Bx12.js:10:2)'), 'at x (https://localhost/assets/index-Bx12.js:10:2)');
+  assert.equal(anonymous('at com.cinehype.stream.ExoPlayerActivity.onCreate(ExoPlayerActivity.java:120)'), 'at com.cinehype.stream.ExoPlayerActivity.onCreate(ExoPlayerActivity.java:120)');
+});
+
+test('turned off in Settings: nothing is sent, and what was waiting is discarded', async () => {
+  const { sent, store } = setup();
+  reportError('error', new Error('one'));
+  setErrorReportsOn(false);
+  assert.equal(errorReportsOn(), false);
+  reportError('error', new Error('two'));
+  await flush();
+  assert.equal(sent.length, 0);
+  assert.ok(![...store.values()].some(v => v.includes('one')));
+  setErrorReportsOn(true);
+  reportError('error', new Error('three'));
+  await flush();
+  assert.deepEqual(sent[0].map(x => x.message), ['three']);
 });
