@@ -1,6 +1,6 @@
-// sync-native.mjs - Copies the native pieces shared by both apps (player helpers,
-// downloads, the updater and their resources) into an Android project, stamping
-// the app's package name into the Java sources.
+// sync-native.mjs - Copies the native pieces shared by both apps (the player, downloads,
+// the updater and their resources) into an Android project, stamping the app's package
+// name into the Java sources.
 //
 // CLI:   node sync-native.mjs --package com.example.app --java <dir> --res <dir> [--check true]
 // --check only reports drift (exit 1) instead of writing.
@@ -18,11 +18,12 @@ export function sharedNativeFiles(packageName) {
       content: readFileSync(join(here, 'java', f), 'utf8').replaceAll('__APP_PACKAGE__', packageName)
     });
   }
+  // Fonts are binary, so resources are copied as bytes.
   for (const dir of readdirSync(join(here, 'res'))) {
     for (const f of readdirSync(join(here, 'res', dir))) {
       files.push({
         to: (_javaDir, resDir) => join(resDir, dir, f),
-        content: readFileSync(join(here, 'res', dir, f), 'utf8')
+        content: readFileSync(join(here, 'res', dir, f))
       });
     }
   }
@@ -34,9 +35,8 @@ export function syncNative({ packageName, javaDir, resDir, check = false }) {
   const changed = [];
   for (const file of sharedNativeFiles(packageName)) {
     const target = file.to(javaDir, resDir);
-    const current = existsSync(target) ? readFileSync(target, 'utf8') : null;
-    const norm = (s) => (s ? s.replace(/\r\n/g, '\n') : s);
-    if (norm(current) === norm(file.content)) continue;
+    const norm = (content) => content.toString('latin1').replace(/\r\n/g, '\n');
+    if (existsSync(target) && norm(readFileSync(target)) === norm(Buffer.from(file.content))) continue;
     changed.push(target);
     if (!check) {
       mkdirSync(dirname(target), { recursive: true });

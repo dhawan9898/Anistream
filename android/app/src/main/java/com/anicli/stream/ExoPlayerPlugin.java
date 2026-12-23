@@ -62,7 +62,7 @@ public class ExoPlayerPlugin extends Plugin {
         String afterEpisode = call.getString("afterEpisode");
         String mode = call.getString("mode", "sub");
         Intent intent = buildPlayIntent(call);
-        ExoPlayerActivity activity = ExoPlayerActivity.current();
+        PlayerScreen activity = PlayerScreen.current();
         if (intent == null || afterEpisode == null || activity == null) {
             call.resolve();
             return;
@@ -99,6 +99,7 @@ public class ExoPlayerPlugin extends Plugin {
         Intent intent = new Intent(getContext(), ExoPlayerActivity.class);
         intent.putExtra("url", url);
         intent.putExtra("title", title);
+        intent.putExtra("art", call.getString("art"));
         intent.putExtra("episode", episode);
         intent.putExtra("referer", referer);
         intent.putExtra("mode", mode);
@@ -142,6 +143,7 @@ public class ExoPlayerPlugin extends Plugin {
         activeInstance = this;
         Intent intent = new Intent(getContext(), ExoPlayerActivity.class);
         intent.putExtra("title", call.getString("title", "AniStream"));
+        intent.putExtra("art", call.getString("art"));
         intent.putExtra("episode", call.getString("episode", "1"));
         intent.putExtra("mode", call.getString("mode", "sub"));
         getActivity().startActivity(intent);
@@ -159,7 +161,7 @@ public class ExoPlayerPlugin extends Plugin {
     @PluginMethod
     public void fail(PluginCall call) {
         String message = call.getString("message", "Couldn't load this episode.");
-        ExoPlayerActivity activity = ExoPlayerActivity.current();
+        PlayerScreen activity = PlayerScreen.current();
         if (activity == null) {
             call.reject("Player is not open");
             return;
@@ -185,6 +187,12 @@ public class ExoPlayerPlugin extends Plugin {
         activeInstance.notifyListeners("playbackError", data);
     }
 
+    /** "Open Downloads" on the player's offline message: the player is closing. */
+    static void notifyOpenDownloads() {
+        if (activeInstance == null) return;
+        activeInstance.notifyListeners("openDownloads", new JSObject());
+    }
+
     static void notifyPlayerClosed() {
         if (activeInstance == null) return;
         activeInstance.notifyListeners("playerClosed", new JSObject());
@@ -193,7 +201,8 @@ public class ExoPlayerPlugin extends Plugin {
     // The stream failed with an HTTP error (e.g. 404). JS resolves the same
     // episode again - what closing and reopening it does - and play()s it
     // at positionMs.
-    static boolean notifyReloadRequested(String title, String episode, String mode, long positionMs) {
+    // `seasonPrefix` is part of the shared player; anime has no seasons inside a title, so it is always "" here.
+    static boolean notifyReloadRequested(String title, String seasonPrefix, String episode, String mode, long positionMs) {
         if (activeInstance == null) return false;
         JSObject data = new JSObject();
         data.put("title", title);
@@ -207,7 +216,7 @@ public class ExoPlayerPlugin extends Plugin {
     // The player started the prefetched next episode on its own; JS records
     // it as the playing episode (for watch history) and prefetches the one
     // after it.
-    static void notifyNextEpisodeStarted(String title, String episode, String mode, String url) {
+    static void notifyNextEpisodeStarted(String title, String seasonPrefix, String episode, String mode, String url) {
         if (activeInstance == null) return;
         JSObject data = new JSObject();
         data.put("title", title);
@@ -227,7 +236,7 @@ public class ExoPlayerPlugin extends Plugin {
         activeInstance.notifyListeners("modeSwitchRequested", data);
     }
 
-    static void notifyNextEpisodeRequested(String title, String episode) {
+    static void notifyNextEpisodeRequested(String title, String seasonPrefix, String episode) {
         if (activeInstance == null) return;
         JSObject data = new JSObject();
         data.put("title", title);
@@ -247,7 +256,7 @@ public class ExoPlayerPlugin extends Plugin {
     // The native player is the only place playback position actually lives -
     // JS (and its watch-history storage) only finds out by being told,
     // periodically, the same way the other in-player actions are reported.
-    static void notifyProgressUpdate(String title, String episode, String mode, long positionMs, long durationMs) {
+    static void notifyProgressUpdate(String title, String seasonPrefix, String episode, String mode, long positionMs, long durationMs) {
         if (activeInstance == null) return;
         JSObject data = new JSObject();
         data.put("title", title);

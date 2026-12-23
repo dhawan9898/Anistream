@@ -15,11 +15,11 @@ Anime app: React 19 + TypeScript + Vite in a Capacitor 8 Android shell, with a n
 
 ## Where things are
 
-`src/App.tsx` navigation and playback · `src/pages/` screens · `src/components/` · `src/services/` history, sync, themes · `src/providers/` site scraping and stream lookup · `streamkit/src/ui/` shared UI · `src/index.css` and `streamkit/src/styles/` styling · `android/app/src/main/java/com/anicli/stream/` native player
+`src/App.tsx` navigation and playback · `src/pages/` screens · `src/components/` · `src/services/` history, sync, themes · `src/providers/` site scraping and stream lookup · `streamkit/src/ui/` shared UI · `src/index.css` and `streamkit/src/styles/` styling · `streamkit/android/java/PlayerScreen.java` native player (shared; `ExoPlayerActivity.java` in `android/app/src/main/java/com/anicli/stream/` adds what only AniStream has)
 
 ## Keep token use low
 
-- Grep first, then read only the lines you need. Never read these whole: `ExoPlayerActivity.java` (3,800 lines), `package-lock.json`, `VideoPlayer.tsx`, `index.css`, `README.md`.
+- Grep first, then read only the lines you need. Never read these whole: `PlayerScreen.java` (4,000+ lines), `package-lock.json`, `VideoPlayer.tsx`, `index.css`, `README.md`.
 - Send build, test and Gradle output to a file and read the end of it.
 
 The agents and skills for both apps are in CineStream's `.claude/` folder, so they load when that repository is part of the session.

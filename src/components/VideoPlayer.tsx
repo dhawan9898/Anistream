@@ -1,21 +1,23 @@
 // VideoPlayer.tsx - Premium Mobile Video Player with HLS, Gestures, & Ani-cli controls
 import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import Hls from 'hls.js';
-import {
-  Play, Pause, RotateCcw, RotateCw, ArrowLeft, Maximize, Minimize, SkipForward, PictureInPicture2,
-  Volume2, VolumeX, Loader2, Gauge, Lock, LockOpen, Layers, MessageSquareText
-} from 'lucide-react';
+import { RotateCcw, RotateCw, Volume2, VolumeX, Loader2, LockOpen } from 'lucide-react';
 import type { StreamSource, EpisodeItem } from '../providers/aniCliCore';
 import { getUserPreferences, saveUserPreferences } from '../services/historyService';
 import { getEpisodeSkipIntervals, type SkipInterval } from '../providers/aniSkipService';
 import {
-  resolvePlayableUrl, createHls, defaultSubtitleLabel, formatTime,
-  NEXT_EPISODE_COUNTDOWN_SECS, POST_PLAY_THRESHOLD_SECS, NETFLIX_RED
+  resolvePlayableUrl, createHls, defaultSubtitleLabel,
+  NEXT_EPISODE_COUNTDOWN_SECS, POST_PLAY_THRESHOLD_SECS
 } from 'streamkit/player/playerUtils.ts';
-import { SpeedPanel, AudioPanel, EpisodePanel, QualityPanel } from 'streamkit/player/PlayerPanels.tsx';
+import { PlayerControls, CornerPills } from 'streamkit/player/PlayerControls.tsx';
+import { SidePanel, PanelRow, PanelHeading } from 'streamkit/player/SidePanel.tsx';
+import { SpeedPanel, EpisodePanel, MorePanel } from 'streamkit/player/PlayerPanels.tsx';
+import { PlayerMessage, PlayerPill } from 'streamkit/player/PlayerMessage.tsx';
+import { CANT_PLAY_TEXT, OFFLINE_TEXT, isOnline } from 'streamkit/player/playbackProblem.ts';
+import { getShowSpeed, saveShowSpeed } from 'streamkit/player/showSpeed.ts';
+import { useSleepTimer } from 'streamkit/player/useSleepTimer.ts';
+import { playerSleep, SLEEP_END } from 'streamkit/player/sleepTimer.ts';
 import { useWakeLock, useFullscreenState } from 'streamkit/player/playerHooks.ts';
-import { useBackHandler } from 'streamkit/core/backStack.ts';
-import './VideoPlayer.css';
 
 // Fatal hls.js network errors are retried this many times with exponential
 // backoff (1s, 2s, 4s) before the stream is declared dead.
@@ -26,6 +28,8 @@ const PROGRESS_SAVE_INTERVAL_MS = 5000;
 
 // Referer the dev-server stream proxy uses when a stream carries none of its own.
 const DEV_FALLBACK_REFERER = 'https://zokoanime.video/';
+
+type Panel = 'audio' | 'quality' | 'speed' | 'episodes' | 'more' | 'sleep';
 
 interface VideoPlayerProps {
   streamSource: StreamSource;
@@ -76,12 +80,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [showControls, setShowControls] = useState<boolean>(true);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [aspectRatioMode, setAspectRatioMode] = useState<'fit' | 'crop' | 'fill'>('fit');
-  const [showQualityPanel, setShowQualityPanel] = useState<boolean>(false);
   const [selectedQuality, setSelectedQuality] = useState<string>(streamSource.quality || '1080p');
-  const [showAudioPanel, setShowAudioPanel] = useState<boolean>(false);
-  const [showSpeedPanel, setShowSpeedPanel] = useState<boolean>(false);
-  const [showEpisodeMenu, setShowEpisodeMenu] = useState<boolean>(false);
-  const [playbackRate, setPlaybackRate] = useState<number>(1);
+  const [panel, setPanel] = useState<Panel | null>(null);
+  // The speed picked for this show last time.
+  const [playbackRate, setPlaybackRate] = useState<number>(() => getShowSpeed(animeTitle));
+  const sleep = useSleepTimer(videoRef);
   const [isLocked, setIsLocked] = useState<boolean>(false);
   const [showUnlock, setShowUnlock] = useState<boolean>(false);
   const unlockTimerRef = useRef<number | null>(null);
@@ -91,7 +94,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const postPlayStartRef = useRef<number | null>(null);
   const postPlayDismissedRef = useRef<boolean>(false);
   const advancedRef = useRef<boolean>(false);
-  const episodeGridRef = useRef<HTMLDivElement | null>(null);
   const [volumeIndicator, setVolumeIndicator] = useState<number | null>(null);
   const dragStartYRef = useRef<number | null>(null);
   const dragStartVolumeRef = useRef<number>(1);
@@ -157,6 +159,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, []);
 
   useWakeLock(isPlaying);
+  // The sleep timer lasts from episode to episode, and ends with the player.
+  useEffect(() => () => playerSleep.cancel(), []);
   useFullscreenState(setIsFullscreen);
 
   const reportProgress = useCallback((force: boolean) => {
@@ -250,6 +254,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       if (!streamSource.outro) setOutroInterval(ending);
     });
   }, [duration, streamSource.streamUrl, streamSource.intro, streamSource.outro, animeTitle, episode.number]);
+
+  // load() resets the speed to the default one, so both are set.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.defaultPlaybackRate = playbackRate;
+    video.playbackRate = playbackRate;
+  }, [playbackRate]);
 
   // Initialize Hls / Video stream
   useEffect(() => {
@@ -418,17 +430,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setReloadToken(t => t + 1);
   };
 
-  // Opening the episode window centers the grid on the playing episode, so
-  // late episodes of a long series don't need a manual scroll to find.
-  useEffect(() => {
-    if (!showEpisodeMenu) return;
-    const grid = episodeGridRef.current;
-    const current = grid?.querySelector<HTMLElement>('[data-current]');
-    if (grid && current) {
-      grid.scrollTop = current.offsetTop - grid.clientHeight / 2 + current.clientHeight / 2;
-    }
-  }, [showEpisodeMenu]);
-
   // Controls auto-hide logic
   const resetControlsTimer = useCallback(() => {
     setShowControls(true);
@@ -455,19 +456,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [isPlaying]);
 
   const changeSpeed = (rate: number) => {
-    const video = videoRef.current;
     setPlaybackRate(rate);
-    if (video) {
-      video.playbackRate = rate;
-      video.defaultPlaybackRate = rate;
-    }
+    saveShowSpeed(animeTitle, rate);
   };
 
   const lockScreen = () => {
     setIsLocked(true);
     setShowControls(false);
-    setShowEpisodeMenu(false);
+    setPanel(null);
   };
+
+  // The controls come back with the focus that returns to them.
+  const closePanel = useCallback(() => {
+    setPanel(null);
+    resetControlsTimer();
+  }, [resetControlsTimer]);
 
   const unlockScreen = () => {
     setIsLocked(false);
@@ -495,6 +498,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const video = videoRef.current;
     if (!video) return;
     if (video.paused) {
+      sleep.beforePlay();
       // play() rejects when interrupted or blocked by autoplay policy -
       // onPlay/onPause keep isPlaying in sync with what really happened.
       video.play().catch(() => setIsPlaying(false));
@@ -735,7 +739,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }
       const progress = Math.min(1, (video.currentTime - postPlayStartRef.current) / NEXT_EPISODE_COUNTDOWN_SECS);
       setPostPlayProgress(progress);
-      if (progress >= 1 && autoPlayNext) playNextEpisode();
+      if (progress >= 1 && autoPlayNext && !playerSleep.stopsAtEnd()) playNextEpisode();
     } else {
       postPlayStartRef.current = null;
       setPostPlayProgress(null);
@@ -745,6 +749,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (video.buffered.length > 0) {
       setBuffered(video.buffered.end(video.buffered.length - 1));
     }
+
+    sleep.tick();
 
     lastPositionRef.current = video.currentTime;
     if (total > 0) lastDurationRef.current = total;
@@ -832,33 +838,31 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const episodeLabel = episode.title && !/^episode\s*\d+/i.test(episode.title)
     ? `E${episode.number} · ${episode.title}`
     : `E${episode.number}`;
-  const progressPct = duration > 0 ? (currentTime / duration) * 100 : 0;
-  const bufferedPct = duration > 0 ? (buffered / duration) * 100 : 0;
-  const anyPanelOpen = showAudioPanel || showSpeedPanel || showEpisodeMenu || showQualityPanel;
   // Paused always shows the controls (Netflix behaviour); while playing they
   // follow the auto-hide timer / taps.
-  const controlsVisible = (showControls || !isPlaying) && !isLocked && !anyPanelOpen;
+  const controlsVisible = (showControls || !isPlaying) && !isLocked && !panel && !streamError;
+  const hasEpisodes = !!episodeList && episodeList.length > 1 && !!onSelectEpisode;
+  const subtitle = [episodeLabel, mode === 'dub' ? 'Dub' : '', streamSource.isFallback ? 'DEMO - SOURCE UNAVAILABLE' : '']
+    .filter(Boolean).join(' · ');
+  const nextAspect = () => {
+    const next = aspectRatioMode === 'fit' ? 'crop' : aspectRatioMode === 'crop' ? 'fill' : 'fit';
+    setAspectRatioMode(next);
+    saveUserPreferences({ aspectRatio: next });
+  };
+  const pictureSize = { label: ASPECT_RATIO_LABELS[aspectRatioMode], onNext: nextAspect };
+  const pickSubtitle = (label: string | null) => {
+    setActiveSubtitle(label);
+    saveUserPreferences({ subtitlesEnabled: label !== null });
+  };
 
   // Remote / keyboard: Space or Enter toggles play when no control has focus, Left/Right seek 10 s
   // then (with a control focused they move focus, as D-pad navigation expects), F fullscreen,
-  // M mute, Escape closes a panel. Android back closes an open panel before the player.
-  const closePanels = () => {
-    setShowAudioPanel(false);
-    setShowSpeedPanel(false);
-    setShowEpisodeMenu(false);
-    setShowQualityPanel(false);
-  };
-  useBackHandler(showAudioPanel || showSpeedPanel || showEpisodeMenu || showQualityPanel, closePanels);
+  // M mute. An open panel handles Escape and Android back itself.
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
   useEffect(() => {
     keyHandlerRef.current = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
-      const panelOpen = showAudioPanel || showSpeedPanel || showEpisodeMenu || showQualityPanel;
-      if (e.key === 'Escape') {
-        if (panelOpen) { e.preventDefault(); closePanels(); }
-        return;
-      }
-      if (panelOpen || isLocked || streamError) return;
+      if (panel || isLocked || streamError) return;
       const target = e.target as HTMLElement | null;
       const onControl = !!target && target !== document.body && target !== containerRef.current
         && !!target.closest('button, input, select, textarea, [role="dialog"]');
@@ -903,29 +907,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const bottomAction = (
-    key: string,
-    icon: React.ReactNode,
-    label: string,
-    onClick: () => void
-  ) => (
-    <button
-      key={key}
-      onClick={(e) => {
-        e.stopPropagation();
-        onClick();
-      }}
-      className="interactive nf-action"
-    >
-      {icon}
-      <span>{label}</span>
-    </button>
-  );
-
-  // Skip / post-play buttons sit just above the bottom bar while the
-  // controls are up, and drop to the corner when they're hidden.
-  const cornerBottom = controlsVisible ? 'calc(var(--safe-bottom) + 118px)' : 'calc(var(--safe-bottom) + 32px)';
-
   return (
     <div
       ref={containerRef}
@@ -960,6 +941,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           reportProgress(true);
         }}
         onEnded={() => {
+          if (sleep.ended()) return;
           if (autoPlayNext && hasNextEpisode) playNextEpisode();
         }}
       >
@@ -974,59 +956,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         ))}
       </video>
 
-      {/* Buffering spinner - Netflix red ring */}
-      {isBuffering && !streamError && (
-        <div
-          style={{
-            position: 'absolute',
-            top: '50%',
-            left: '50%',
-            transform: 'translate(-50%, -50%)',
-            zIndex: 15,
-            pointerEvents: 'none'
-          }}
-        >
-          <Loader2 size={52} color={NETFLIX_RED} className="animate-spin" />
-        </div>
-      )}
+      {isBuffering && !streamError && <Loader2 size={52} color="#fff" className="nf-spinner animate-spin" />}
 
-      {/* No-video-track warning (audio plays, no picture) */}
-      {videoTrackWarning && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="nf-dialog"
-          style={{ pointerEvents: 'none' }}
-        >
-          <span style={{ fontSize: '14px', fontWeight: 700 }}>{videoTrackWarning}</span>
-          <span style={{ fontSize: '12px', color: '#b3b3b3' }}>Audio is playing, but this server sent no watchable video track. Try again or pick a different episode/server.</span>
-        </div>
-      )}
-
-      {/* Playback failure */}
-      {streamError && (
-        <div onClick={(e) => e.stopPropagation()} className="nf-dialog">
-          <span style={{ fontSize: '15px', fontWeight: 700 }}>
-            {typeof navigator !== 'undefined' && !navigator.onLine ? 'Slow or Offline Network' : streamError}
-          </span>
-          <span style={{ fontSize: '12px', color: '#b3b3b3' }}>
-            {typeof navigator !== 'undefined' && !navigator.onLine
-              ? 'Your network connection seems slow or offline. You can retry, or go back to your library to play downloaded episodes.'
-              : "The server may be blocking it or the format isn't supported. Try again, or pick another episode."}
-          </span>
-          <div style={{ display: 'flex', gap: '10px', marginTop: '6px' }}>
-            <button onClick={retryStream} className="interactive nf-btn-white" style={{ whiteSpace: 'nowrap' }}>
-              Retry
-            </button>
-            <button onClick={onBack} className="interactive nf-btn-white" style={{ background: 'rgba(255,255,255,0.18)', color: '#fff', whiteSpace: 'nowrap' }}>
-              Go Back
-            </button>
-          </div>
-        </div>
-      )}
+      {/* Audio plays, no picture */}
+      {videoTrackWarning && !streamError && <div className="nf-note" role="status">This video has sound but no picture.</div>}
 
       {/* Volume swipe indicator (right-side vertical drag) */}
       {volumeIndicator !== null && (
-        <div className="nf-indicator" style={{ right: '10%' }}>
+        <div className="nf-indicator">
           {volumeIndicator === 0 ? <VolumeX size={24} /> : <Volume2 size={24} />}
           <div className="nf-indicator-track">
             <div style={{ height: `${volumeIndicator}%` }} />
@@ -1047,159 +984,47 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
-      {/* ---------- Top bar: back | title | aspect ratio | quality | fullscreen ---------- */}
-      <div
-        className="nf-top"
-        style={{ opacity: controlsVisible ? 1 : 0, pointerEvents: controlsVisible ? 'auto' : 'none' }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <button onClick={onBack} className="interactive nf-icon-btn" aria-label="Back">
-          <ArrowLeft size={28} />
-        </button>
-        <div className="nf-title">
-          <span className="nf-title-main">{animeTitle}</span>
-          <span className="nf-title-sub">
-            {episodeLabel}
-            {mode === 'dub' ? ' · Dub' : ''}
-            {streamSource.isFallback ? ' · DEMO - SOURCE UNAVAILABLE' : ''}
-          </span>
-        </div>
-        <div className="nf-top-actions" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <button
-            onClick={() => {
-              setAspectRatioMode(prev => {
-                const next = prev === 'fit' ? 'crop' : prev === 'crop' ? 'fill' : 'fit';
-                saveUserPreferences({ aspectRatio: next });
-                return next;
-              });
-            }}
-            className="interactive nf-top-chip-btn"
-            aria-label="Aspect Ratio"
-          >
-            {ASPECT_RATIO_LABELS[aspectRatioMode]}
-          </button>
-          <button
-            onClick={() => setShowQualityPanel(true)}
-            className="interactive nf-top-chip-btn"
-            aria-label="Video Quality"
-          >
-            {selectedQuality}
-          </button>
-          {canPip && (
-            <button onClick={() => { void togglePip(); }} className="interactive nf-icon-btn" aria-label="Picture in picture">
-              <PictureInPicture2 size={22} />
-            </button>
-          )}
-          <button onClick={toggleFullscreen} className="interactive nf-icon-btn" aria-label="Fullscreen">
-            {isFullscreen ? <Minimize size={24} /> : <Maximize size={24} />}
-          </button>
-        </div>
-      </div>
+      <PlayerControls
+        visible={controlsVisible}
+        title={animeTitle}
+        subtitle={subtitle}
+        onBack={onBack}
+        onFocus={resetControlsTimer}
+        sleepLabel={sleep.label}
+        onSleep={() => setPanel('sleep')}
+        pictureSize={pictureSize}
+        onPip={canPip ? () => { void togglePip(); } : undefined}
+        onLock={lockScreen}
+        isFullscreen={isFullscreen}
+        onFullscreen={toggleFullscreen}
+        isPlaying={isPlaying}
+        onTogglePlay={togglePlay}
+        onSeekBy={seekBy}
+        currentTime={currentTime}
+        duration={duration}
+        buffered={buffered}
+        onSeek={handleSeek}
+        onEpisodes={hasEpisodes ? () => setPanel('episodes') : undefined}
+        onAudio={() => setPanel('audio')}
+        quality={selectedQuality}
+        onQuality={() => setPanel('quality')}
+        speed={playbackRate}
+        onSpeed={() => setPanel('speed')}
+        onMore={() => setPanel('more')}
+        onNext={hasNextEpisode && onNextEpisode ? playNextEpisode : undefined}
+      />
 
-      {/* ---------- Center transport: -10 | play/pause | +10 ---------- */}
-      <div
-        className="nf-center"
-        style={{ opacity: controlsVisible ? 1 : 0, pointerEvents: controlsVisible ? 'auto' : 'none' }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <button onClick={() => seekBy(-10)} className="interactive nf-icon-btn" aria-label="Back 10 seconds">
-          <div className="nf-seek-icon">
-            <RotateCcw size={46} strokeWidth={1.6} />
-            <span>10</span>
-          </div>
-        </button>
-        <button onClick={togglePlay} className="interactive nf-icon-btn" aria-label={isPlaying ? 'Pause' : 'Play'}>
-          {isPlaying
-            ? <Pause size={64} fill="#fff" strokeWidth={0} />
-            : <Play size={64} fill="#fff" strokeWidth={0} />}
-        </button>
-        <button onClick={() => seekBy(10)} className="interactive nf-icon-btn" aria-label="Forward 10 seconds">
-          <div className="nf-seek-icon">
-            <RotateCw size={46} strokeWidth={1.6} />
-            <span>10</span>
-          </div>
-        </button>
-      </div>
-
-      {/* ---------- Bottom: red seek bar + remaining time, action row ---------- */}
-      <div
-        className="nf-bottom"
-        style={{ opacity: controlsVisible ? 1 : 0, pointerEvents: controlsVisible ? 'auto' : 'none' }}
-        onClick={(e) => e.stopPropagation()}
-        onTouchStart={(e) => e.stopPropagation()}
-        onTouchMove={(e) => e.stopPropagation()}
-      >
-        <div className="nf-seek-row">
-          <div className="nf-seek">
-            <div className="nf-seek-track" />
-            <div className="nf-seek-buffered" style={{ width: `${bufferedPct}%` }} />
-            <div className="nf-seek-played" style={{ width: `${progressPct}%` }} />
-            <div className="nf-seek-thumb" style={{ left: `${progressPct}%` }} />
-            <input
-              type="range"
-              min={0}
-              max={duration || 0}
-              step={0.1}
-              value={currentTime}
-              onChange={handleSeek}
-              aria-label="Seek"
-            />
-          </div>
-          <span className="nf-time">{formatTime(Math.max(0, duration - currentTime))}</span>
-        </div>
-
-        <div className="nf-actions">
-          {bottomAction('speed', <Gauge size={22} />, `Speed (${playbackRate}x)`, () => setShowSpeedPanel(true))}
-          {bottomAction('lock', <Lock size={22} />, 'Lock', lockScreen)}
-          {episodeList && episodeList.length > 1 && onSelectEpisode &&
-            bottomAction('episodes', <Layers size={22} />, 'Episodes', () => setShowEpisodeMenu(true))}
-          {bottomAction('audio', <MessageSquareText size={22} />, 'Audio & Subtitles', () => setShowAudioPanel(true))}
-          {hasNextEpisode && onNextEpisode &&
-            bottomAction('next', <SkipForward size={22} />, 'Next Ep.', playNextEpisode)}
-        </div>
-      </div>
-
-      {/* ---------- Skip Intro / Skip Outro / post-play (always reachable,
-          even with the controls hidden) ---------- */}
-      {!isLocked && !anyPanelOpen && (showSkipIntro || showSkipOutro || skippedIntroToast || postPlayProgress !== null) && (
-        <div
-          className="nf-corner"
-          style={{ bottom: cornerBottom }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {skippedIntroToast && (
-            <div className="nf-skip" style={{ pointerEvents: 'none' }}>
-              <span>Intro skipped</span>
-            </div>
-          )}
-          {showSkipIntro && (
-            <button onClick={skipIntro} className="interactive nf-skip">
-              <SkipForward size={16} fill="#fff" />
-              <span>Skip Intro</span>
-            </button>
-          )}
-          {showSkipOutro && (
-            <button onClick={skipOutro} className="interactive nf-skip">
-              <SkipForward size={16} fill="#fff" />
-              <span>Skip Outro</span>
-            </button>
-          )}
-          {postPlayProgress !== null && !inOutro && (
-            <button onClick={dismissPostPlay} className="interactive nf-skip">
-              <span>Watch Credits</span>
-            </button>
-          )}
-          {postPlayProgress !== null && (
-            <button onClick={playNextEpisode} className="interactive nf-next">
-              <div
-                className="nf-next-fill"
-                style={{ width: `${autoPlayNext ? postPlayProgress * 100 : 0}%` }}
-              />
-              <Play size={16} fill="#000" strokeWidth={0} />
-              <span>Next Episode</span>
-            </button>
-          )}
-        </div>
+      {/* Skip and post-play stay reachable with the controls hidden */}
+      {!isLocked && !panel && !streamError && (showSkipIntro || showSkipOutro || skippedIntroToast || postPlayProgress !== null) && (
+        <CornerPills
+          introSkipped={skippedIntroToast}
+          onSkipIntro={showSkipIntro ? skipIntro : undefined}
+          onSkipOutro={showSkipOutro ? skipOutro : undefined}
+          onWatchCredits={postPlayProgress !== null && !inOutro ? dismissPostPlay : undefined}
+          next={postPlayProgress !== null
+            ? { progress: autoPlayNext && sleep.choice !== SLEEP_END ? postPlayProgress : 0, onClick: playNextEpisode }
+            : undefined}
+        />
       )}
 
       {/* ---------- Screen lock ---------- */}
@@ -1209,56 +1034,76 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             <LockOpen size={26} />
           </button>
           <span>Screen Locked</span>
-          <span style={{ fontSize: '12px', color: '#b3b3b3', fontWeight: 500 }}>Tap to unlock</span>
+          <small>Tap to unlock</small>
         </div>
       )}
 
-      {/* ---------- Playback speed panel ---------- */}
-      {showSpeedPanel && (
-        <SpeedPanel playbackRate={playbackRate} onChange={changeSpeed} onClose={() => setShowSpeedPanel(false)} />
+      {/* The technical reason is in the console only */}
+      {streamError && (
+        <PlayerMessage text={isOnline() ? CANT_PLAY_TEXT : OFFLINE_TEXT} onBack={onBack} heading={{ title: animeTitle, subtitle }}>
+          <PlayerPill first onClick={retryStream}>Try again</PlayerPill>
+        </PlayerMessage>
       )}
 
-      {/* ---------- Audio & Subtitles panel ---------- */}
-      {showAudioPanel && (
-        <AudioPanel
-          mode={mode}
-          canSwitchMode={!!onSwitchMode}
-          onSwitchMode={m => {
-            setShowAudioPanel(false);
-            onSwitchMode?.(m, videoRef.current?.currentTime || 0);
-          }}
-          subtitles={streamSource.subtitles}
-          activeSubtitle={activeSubtitle}
-          onSubtitle={label => {
-            setActiveSubtitle(label);
-            saveUserPreferences({ subtitlesEnabled: label !== null });
-          }}
-          onClose={() => setShowAudioPanel(false)}
+      {panel === 'speed' && <SpeedPanel rate={playbackRate} onChange={changeSpeed} onClose={closePanel} />}
+
+      {(panel === 'more' || panel === 'sleep') && (
+        <MorePanel
+          sleep={sleep.choice}
+          sleepLabel={sleep.label}
+          onSleep={sleep.set}
+          isFilm={false}
+          pictureSize={pictureSize}
+          startOnSleep={panel === 'sleep'}
+          onClose={closePanel}
         />
       )}
 
-      {/* ---------- Video Quality panel ---------- */}
-      {showQualityPanel && (
-        <QualityPanel
-          qualityOptions={qualityOptions.length > 0 ? qualityOptions : [{ quality: 'Auto', url: streamSource.streamUrl }]}
-          selectedQuality={selectedQuality}
-          onQuality={switchQuality}
-          onClose={() => setShowQualityPanel(false)}
-        />
+      {panel === 'audio' && (
+        <SidePanel title="Audio & subtitles" onClose={closePanel}>
+          <section aria-label="Audio">
+            <PanelHeading>Audio</PanelHeading>
+            {(['sub', 'dub'] as const).map(m => (
+              <PanelRow
+                key={m}
+                label={m === 'sub' ? 'Japanese [Original]' : 'English (Dub)'}
+                checked={m === mode}
+                disabled={m !== mode && !onSwitchMode}
+                onClick={() => {
+                  if (m === mode) return;
+                  closePanel();
+                  onSwitchMode?.(m, videoRef.current?.currentTime || 0);
+                }}
+              />
+            ))}
+          </section>
+          <section aria-label="Subtitles">
+            <PanelHeading>Subtitles</PanelHeading>
+            <PanelRow label="Off" checked={activeSubtitle === null} onClick={() => pickSubtitle(null)} />
+            {streamSource.subtitles.map(track => (
+              <PanelRow key={track.label} label={track.label} checked={activeSubtitle === track.label} onClick={() => pickSubtitle(track.label)} />
+            ))}
+          </section>
+        </SidePanel>
       )}
 
-      {/* ---------- Episodes (floating window) ---------- */}
-      {showEpisodeMenu && episodeList && onSelectEpisode && (
+      {panel === 'quality' && (
+        <SidePanel title="Quality" onClose={closePanel}>
+          {qualityOptions.map(item => (
+            <PanelRow key={item.quality} label={item.quality} checked={selectedQuality === item.quality} onClick={() => { switchQuality(item); closePanel(); }} />
+          ))}
+        </SidePanel>
+      )}
+
+      {panel === 'episodes' && hasEpisodes && (
         <EpisodePanel
-          animeTitle={animeTitle}
           episodes={episodeList}
           currentId={episode.id}
-          gridRef={episodeGridRef}
           onSelect={ep => {
-            setShowEpisodeMenu(false);
+            closePanel();
             onSelectEpisode(ep);
           }}
-          onClose={() => setShowEpisodeMenu(false)}
+          onClose={closePanel}
         />
       )}
     </div>

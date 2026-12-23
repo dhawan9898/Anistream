@@ -58,7 +58,6 @@ export const PLAYBACK_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5];
 export const NEXT_EPISODE_COUNTDOWN_SECS = 10;
 // Without an outro marker, post-play appears this close to the end.
 export const POST_PLAY_THRESHOLD_SECS = 20;
-export const NETFLIX_RED = '#e50914';
 
 
 export function formatTime(secs: number): string {

@@ -164,7 +164,7 @@ public class DownloadsPlugin extends Plugin {
                     MediaDownloads.buildHttp(streamHeaders));
             helper.prepare(new DownloadHelper.Callback() {
                 @Override
-                public void onPrepared(@NonNull DownloadHelper h) {
+                public void onPrepared(@NonNull DownloadHelper h, boolean tracksInfoAvailable) {
                     DownloadRequest request = h.getDownloadRequest(id, MediaDownloads.headersData(streamHeaders));
                     long size = estimate(h);
                     h.release();

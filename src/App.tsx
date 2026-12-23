@@ -26,7 +26,6 @@ import { hapticLight } from './services/hapticsService';
 import { saveSessionProgress, applyPreferredQuality, type PlaybackSession } from './services/playbackSession';
 import {
   getEpisodes,
-  SourceUnavailableError,
   type AnimeItem,
   type EpisodeItem,
   type StreamSource
@@ -53,6 +52,7 @@ import { markOnboardingDone, onboardingDone, setPickedGenres } from 'streamkit/c
 import { PICKED_GENRES_KEY } from './services/suggestionPrefs';
 import { DEFAULT_GENRES } from './providers/catalogService';
 import { OfflineBanner } from 'streamkit/ui/OfflineBanner.tsx';
+import { isOnline, playbackProblem, type PlaybackProblem } from 'streamkit/player/playbackProblem.ts';
 import { StorageAlert } from 'streamkit/ui/StorageAlert.tsx';
 import { CrossApp } from './plugins/crossAppPlugin';
 
@@ -231,7 +231,10 @@ export const App: React.FC = () => {
   };
   // For effects that subscribe once (a link opening the app) and must call the current switchTab.
   const switchTabRef = useRef(switchTab);
-  useEffect(() => { switchTabRef.current = switchTab; });
+  // Library on its Downloads list: what still plays without a connection.
+  const openDownloads = () => { switchTab('library'); setShowDownloads(n => n + 1); };
+  const openDownloadsRef = useRef(openDownloads);
+  useEffect(() => { switchTabRef.current = switchTab; openDownloadsRef.current = openDownloads; });
   const pushAnimeRef = useRef(pushAnime);
   useEffect(() => { pushAnimeRef.current = pushAnime; });
   const [theme, setThemeState] = useState<ThemeMode>(getStoredThemeSync());
@@ -281,11 +284,11 @@ export const App: React.FC = () => {
   const [nowPlaying, setNowPlaying] = useState<PlaybackSession | null>(null);
   const nowPlayingRef = useRef<PlaybackSession | null>(null);
   // The latest play request, kept even when it failed before a stream existed (so Retry can repeat it).
-  const lastPlayRequestRef = useRef<{ anime: AnimeItem; episode: EpisodeItem; mode: 'sub' | 'dub' } | null>(null);
+  const lastPlayRequestRef = useRef<{ anime: AnimeItem; episode: EpisodeItem; mode: 'sub' | 'dub'; startTime?: number } | null>(null);
   nowPlayingRef.current = nowPlaying;
   // The episode list the native player was last given (it shows and counts by this one), and its show.
   const playerListRef = useRef<ShowEpisodes | null>(null);
-  const [streamErrorMessage, setStreamErrorMessage] = useState<string | null>(null);
+  const [streamProblem, setStreamProblem] = useState<PlaybackProblem | null>(null);
   // Bumped on every play request and whenever the native player is closed,
   // so a slow stream resolution that finishes after the user moved on (or
   // backed out of the player) is dropped instead of reopening the player.
@@ -434,7 +437,7 @@ export const App: React.FC = () => {
       const anime = playingAnimeRef.current;
       const episode = playingEpisodeRef.current;
       if (!anime || !episode) {
-        failInPlayer("Couldn't switch audio for this episode. Go back and pick it again.");
+        failInPlayer("This episode can't switch audio right now.");
         return;
       }
       updatePrefs({ defaultMode: mode });
@@ -489,7 +492,7 @@ export const App: React.FC = () => {
         ?? nextEpisodeIn(await showEpisodes(anime, playingModeRef.current), { number: currentNumber }));
       if (requestId !== playRequestRef.current) return; // closed, or something else picked, while the list loaded
       if (!anime || !next) {
-        failInPlayer("Couldn't find the next episode. Go back and pick it from the list.");
+        failInPlayer("The next episode isn't available right now.");
         return;
       }
       handlePlayEpisode(anime, next, playingModeRef.current, 0);
@@ -501,7 +504,7 @@ export const App: React.FC = () => {
       const selected = anime && (find(episodesOf(playerListRef.current, anime.id)) ?? find(await showEpisodes(anime, playingModeRef.current)));
       if (requestId !== playRequestRef.current) return;
       if (!anime || !selected) {
-        failInPlayer(`Couldn't load episode ${selectedNumber}. Go back and pick it from the list.`);
+        failInPlayer(`Episode ${selectedNumber} isn't available right now.`);
         return;
       }
       // Re-picking the episode that is already showing is the player's
@@ -515,7 +518,7 @@ export const App: React.FC = () => {
       // A stream that never started has no session yet: Retry then uses the request that failed.
       const target = nowPlayingRef.current ?? lastPlayRequestRef.current;
       if (!target || episode !== target.episode.number || (mode && mode !== target.mode)) {
-        failInPlayer("Couldn't reload this episode. Go back and pick it again.");
+        failInPlayer("This episode can't be played right now.");
         return;
       }
       console.warn(`[App] reloading ${target.anime.title} E${episode} after a stream error`);
@@ -532,6 +535,7 @@ export const App: React.FC = () => {
       setStreamLoading(false);
       setNativeOpen(false);
     });
+    const downloadsHandle = ExoPlayerPlugin.addListener('openDownloads', () => openDownloadsRef.current());
     const progressHandle = ExoPlayerPlugin.addListener('progressUpdate', ({ episode, mode, positionMs, durationMs }) => {
       // The native player sends its final report for episode N *after* it
       // asked for N+1, so match the report to the session it describes
@@ -552,6 +556,7 @@ export const App: React.FC = () => {
       episodeSelectedHandle.then(h => h.remove());
       reloadHandle.then(h => h.remove());
       progressHandle.then(h => h.remove());
+      downloadsHandle.then(h => h.remove());
       closedHandle.then(h => h.remove());
     };
   }, []);
@@ -569,6 +574,7 @@ export const App: React.FC = () => {
     return {
     url: source.streamUrl,
     title: anime.title,
+    art: anime.banner || anime.poster,
     episode: episode.number,
     referer: source.referer,
     mode,
@@ -664,7 +670,7 @@ export const App: React.FC = () => {
     // A history removal still waiting for Undo is done first, so it can't wipe what is about to play.
     commitRemoval();
     const requestId = ++playRequestRef.current;
-    lastPlayRequestRef.current = { anime, episode, mode };
+    lastPlayRequestRef.current = { anime, episode, mode, startTime };
     const isNative = Capacitor.isNativePlatform();
     setStreamLoading(true);
     // Native: open the player right away in its loading state (title +
@@ -673,7 +679,7 @@ export const App: React.FC = () => {
     // player is already open and simply shows its spinner again.
     if (isNative) {
       setNativeOpen(true);
-      ExoPlayerPlugin.open({ title: anime.title, episode: episode.number, mode }).catch(err =>
+      ExoPlayerPlugin.open({ title: anime.title, episode: episode.number, mode, art: anime.banner || anime.poster }).catch(err =>
         console.warn('[App] ExoPlayer open failed:', err));
     }
     setPlayingAnime(anime);
@@ -761,8 +767,9 @@ export const App: React.FC = () => {
           console.warn("[App] ExoPlayer plugin call failed:", e);
           // The native player is already open on its loading screen: report
           // the failure there rather than starting a second, hidden player.
-          ExoPlayerPlugin.fail({ message: "Couldn't start the player. Please try again." })
-            .catch(() => { setNativeOpen(false); setStreamErrorMessage("Couldn't start the player. Please try again."); });
+          const problem: PlaybackProblem = { text: "The player didn't start.", offline: false };
+          ExoPlayerPlugin.fail({ message: problem.text })
+            .catch(() => { setNativeOpen(false); setStreamProblem(problem); });
         }
       } else {
         setIsPlaying(true);
@@ -771,16 +778,11 @@ export const App: React.FC = () => {
       console.error("Failed to load stream:", err);
       if (requestId !== playRequestRef.current) return;
       reportError('provider', err, { title: anime.title, animeId: anime.id, episode: episode.number, episodeId: episode.id, mode, online: typeof navigator !== 'undefined' ? navigator.onLine : undefined });
-      const isSlow = (typeof navigator !== 'undefined' && !navigator.onLine) || /connection|network|timeout|offline|fetch/i.test(String(err));
-      const message = isSlow
-        ? "Slow or offline network detected. Would you like to switch to Offline Mode to watch your downloaded content?"
-        : err instanceof SourceUnavailableError
-        ? "This episode isn't available from any server right now. Try again in a bit, or switch Sub/Dub."
-        : "Couldn't load this episode - check your connection and try again.";
+      const problem = playbackProblem(err, isOnline(), 'episode');
       if (isNative) {
-        ExoPlayerPlugin.fail({ message }).catch(() => { setNativeOpen(false); setStreamErrorMessage(message); });
+        ExoPlayerPlugin.fail({ message: problem.text }).catch(() => { setNativeOpen(false); setStreamProblem(problem); });
       } else {
-        setStreamErrorMessage(message);
+        setStreamProblem(problem);
       }
     } finally {
       if (requestId === playRequestRef.current) setStreamLoading(false);
@@ -813,7 +815,7 @@ export const App: React.FC = () => {
     // The player opens on the tap, not once the list is there.
     if (Capacitor.isNativePlatform()) {
       setNativeOpen(true);
-      ExoPlayerPlugin.open({ title: anime.title, episode: watched.number, mode: item.mode }).catch(() => undefined);
+      ExoPlayerPlugin.open({ title: anime.title, episode: watched.number, mode: item.mode, art: anime.poster }).catch(() => undefined);
     }
     const next = nextEpisodeIn(await showEpisodes(anime, item.mode), watched);
     if (requestId !== playRequestRef.current) return; // something else was picked meanwhile
@@ -893,7 +895,7 @@ export const App: React.FC = () => {
   // In a regular browser (dev / web build) the browser's own Back button is
   // the only back action, so one history "guard" entry is kept while
   // anything is open on top of Home and popstate steps back through it.
-  const atRoot = !isPlaying && streamErrorMessage === null && animeStack.length === 0
+  const atRoot = !isPlaying && streamProblem === null && animeStack.length === 0
     && !selectedGenre && currentTab === 'home';
   const backGuardRef = useRef(false);
   const ignoredPopsRef = useRef(0);
@@ -1051,19 +1053,19 @@ export const App: React.FC = () => {
       )}
 
       <ConfirmModal
-        open={streamErrorMessage !== null}
-        title={streamErrorMessage?.includes("Offline Mode") ? "Slow or Offline Network" : "Playback Failed"}
-        message={streamErrorMessage || ''}
-        confirmLabel={streamErrorMessage?.includes("Offline Mode") ? "Open Downloads" : "OK"}
-        cancelLabel={streamErrorMessage?.includes("Offline Mode") ? "Dismiss" : undefined}
+        open={streamProblem !== null}
+        title="This didn't play"
+        message={streamProblem?.text ?? ''}
+        confirmLabel={streamProblem?.offline ? 'Open Downloads' : 'Try again'}
+        cancelLabel="Close"
         onConfirm={() => {
-          const isOffline = streamErrorMessage?.includes("Offline Mode");
-          setStreamErrorMessage(null);
-          if (isOffline) {
-            switchTab('library');
-          }
+          const offline = streamProblem?.offline;
+          const last = lastPlayRequestRef.current;
+          setStreamProblem(null);
+          if (offline) openDownloads();
+          else if (last) handlePlayEpisode(last.anime, last.episode, last.mode, last.startTime);
         }}
-        onCancel={() => setStreamErrorMessage(null)}
+        onCancel={() => setStreamProblem(null)}
       />
 
       {/* Fullscreen Cinema Player */}
@@ -1104,9 +1106,9 @@ export const App: React.FC = () => {
 
       {/* What's new dialog once after update */}
       {/* No connection: say so, and point at what still works. */}
-      {!isPlaying && !nativeOpen && <OfflineBanner onOpenDownloads={() => switchTab('library')} />}
+      {!isPlaying && !nativeOpen && <OfflineBanner onOpenDownloads={openDownloads} />}
       {/* The phone is full: downloads are what takes the room. */}
-      {!isPlaying && !nativeOpen && <StorageAlert onFreeSpace={() => { setShowDownloads(n => n + 1); switchTab('library'); }} />}
+      {!isPlaying && !nativeOpen && <StorageAlert onFreeSpace={openDownloads} />}
 
       <GenreOnboarding
         open={askGenres && !showWhatsNew}

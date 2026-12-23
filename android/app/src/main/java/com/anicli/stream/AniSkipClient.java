@@ -33,16 +33,6 @@ final class AniSkipClient {
     // pays for the MAL lookup once. Used on the executor's thread only.
     private static final Map<String, Integer> malIdCache = new HashMap<>();
 
-    static final class SkipInterval {
-        final long startMs;
-        final long endMs;
-
-        SkipInterval(long startMs, long endMs) {
-            this.startMs = startMs;
-            this.endMs = endMs;
-        }
-    }
-
     interface Callback {
         /** Any of the three is null when AniSkip has no timestamps for it. */
         void onResult(SkipInterval opening, SkipInterval ending, SkipInterval recap);
