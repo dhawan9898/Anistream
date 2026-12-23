@@ -147,6 +147,7 @@ test('a title saved from Coming Soon is the same title on the site once it is ou
   const sequel = { ...anime('sora-no-niwa-2-13'), title: 'Sora no Niwa Season 2' };
   assert.equal(isSameTitle(soon, site), true);
   assert.equal(isSameTitle(soon, sequel), false);
+  assert.equal(isSameTitle({ ...soon, title: 'K-On!', altTitles: [] }, { ...site, title: 'K-On!!' }), false);
   // Two site entries are matched by id only.
   assert.equal(isSameTitle(site, { ...site, id: 'other-9' }), false);
 

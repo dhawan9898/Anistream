@@ -222,7 +222,8 @@ export function removeWatchHistoryItem(animeId: string): Promise<WatchHistoryIte
 // matched by id, so seasons and remakes stay separate.
 const fromCatalog = (a: AnimeItem) => /^(al|mal)-/.test(a.id);
 const titleKeys = (a: AnimeItem) => [a.title, ...(Array.isArray(a.altTitles) ? a.altTitles : [])]
-  .map(t => (typeof t === 'string' ? t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '') : ''))
+  // "!", "'" and "°" are kept: some seasons differ by nothing else (K-On! and K-On!!).
+  .map(t => (typeof t === 'string' ? t.toLowerCase().replace(/’/g, "'").replace(/[^\p{L}\p{N}!'°]+/gu, '') : ''))
   .filter(Boolean);
 
 /** Whether `saved` is one of `candidates`: the title as it is known on screen. */
