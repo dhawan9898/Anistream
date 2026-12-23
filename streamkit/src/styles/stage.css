@@ -658,3 +658,17 @@ body:has(.offline-bar) :is(.screen-scroll, .detail-screen)::after { content: '';
 .hero-dot::before, .hero-dot::after { inset-block-start: 15px; }
 @media (prefers-reduced-motion: reduce) { .undo-toast { animation: none; } }
 :root[data-motion="reduced"] .undo-toast { animation: none; }
+
+/* Library and History tabs hold an icon, a name and a count, and the name is never cut off. The count
+   drops under a name it can't sit beside, icons make way, and with large text on a narrow phone the
+   tabs stack. Measured in em, so it follows the phone's text size. */
+.seg-fit { container-type: inline-size; font-size: 13px; }
+.seg-fit .seg-pill { flex-wrap: wrap; align-content: center; row-gap: 0; padding-inline: 2px; }
+@container (max-width: 28em) {
+  .seg-fit .seg-pill > svg { display: none; }
+}
+@container (max-width: 18em) {
+  .seg-fit .seg-track { flex-direction: column; border-radius: var(--radius-lg); }
+  .seg-fit .seg-track::before { display: none; }
+  .seg-fit .seg-track > .seg-pill.active { background: var(--select-bg) !important; box-shadow: var(--select-shadow) !important; }
+}
