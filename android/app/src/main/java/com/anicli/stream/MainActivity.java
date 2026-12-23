@@ -14,8 +14,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(DownloadsPlugin.class);
         registerPlugin(CrossAppPlugin.class);
         super.onCreate(savedInstanceState);
-        // Opened from a link (MangaPill's "Watch the anime"): search for that title.
-        CrossAppPlugin.handleIntent(getIntent());
+        RendererRecovery.install(this);
+        // Opened from a link (MangaPill's "Watch the anime"): search for that title (not again when recreated).
+        if (savedInstanceState == null) CrossAppPlugin.handleIntent(getIntent());
 
         // Keep the WebView's renderer at full priority (and, through
         // KeepAliveWebView, its page "visible"): the native player sits on
