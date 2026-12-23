@@ -13,6 +13,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ExoPlayerPlugin.class);
         registerPlugin(DownloadsPlugin.class);
         registerPlugin(CrossAppPlugin.class);
+        registerPlugin(FullScreenPlugin.class);
         super.onCreate(savedInstanceState);
         RendererRecovery.install(this);
         // Opened from a link (MangaPill's "Watch the anime"): search for that title (not again when recreated).

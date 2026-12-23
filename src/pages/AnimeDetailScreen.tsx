@@ -449,7 +449,10 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
                 );
               })}
             </div>
-            <p>Some may not be available in your country.</p>
+            <p>
+              Some may not be available in your country.
+              {details.official.some(s => s.youTube) && <> YouTube videos: <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer" style={{ color: 'inherit' }}>YouTube Terms</a>.</>}
+            </p>
           </section>
         )}
 
