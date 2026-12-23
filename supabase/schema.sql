@@ -31,3 +31,22 @@ create policy "own rows: delete" on public.user_data for delete to authenticated
 -- Supabase grants every privilege on new tables by default; keep only what the apps use.
 revoke all on public.user_data from anon, authenticated;
 grant select, insert, update, delete on public.user_data to authenticated;
+
+-- One account holds a handful of collections per app (up to 8 today). Without a limit anyone who
+-- signs up could store any number of 2 MB rows and fill the database for everybody.
+create or replace function public.user_data_row_limit() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  -- Two requests at once must not both see room for one more.
+  perform pg_advisory_xact_lock(hashtextextended('user_data:' || new.user_id::text, 0));
+  -- Saving a collection that exists already is an update, however it arrives (the apps upsert).
+  if not exists (select 1 from public.user_data where user_id = new.user_id and app = new.app and kind = new.kind)
+     and (select count(*) from public.user_data where user_id = new.user_id and app = new.app) >= 20 then
+    raise exception 'Too many collections stored for this account' using errcode = 'check_violation';
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists user_data_row_limit on public.user_data;
+create trigger user_data_row_limit before insert on public.user_data
+  for each row execute function public.user_data_row_limit();
