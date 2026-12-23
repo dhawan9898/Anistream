@@ -3,6 +3,7 @@ import React, { useSyncExternalStore } from 'react';
 import { getPendingRemoval, subscribePendingRemoval, undoRemoval } from '../core/undo.ts';
 
 /** The key of the item waiting to be removed, so lists can leave it out. */
+// oxlint-disable-next-line react/only-export-components -- the hook belongs with the bar it serves
 export const usePendingRemovalKey = (): string | null =>
   useSyncExternalStore(subscribePendingRemoval, () => getPendingRemoval()?.key ?? null, () => null);
 
