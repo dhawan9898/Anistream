@@ -6,17 +6,22 @@ import { ExoPlayerPlugin } from './plugins/exoPlayerPlugin';
 import { HomeScreen } from './pages/HomeScreen';
 import type { Genre } from './providers/catalogService';
 import { ConfirmModal } from 'streamkit/ui/ConfirmModal.tsx';
-import { Home as HomeIcon, Search as SearchIcon, Library, Settings as SettingsIcon, DownloadCloud, Sparkles, X } from 'lucide-react';
+import { UndoToast } from 'streamkit/ui/UndoToast.tsx';
+import { commitRemoval } from 'streamkit/core/undo.ts';
+import { userFacingNotes } from './services/releaseNotes.ts';
+import { Home as HomeIcon, Search as SearchIcon, Library, Settings as SettingsIcon, Sparkles } from 'lucide-react';
 import { Dock, type DockTab } from 'streamkit/ui/Dock.tsx';
 import { ScreenBoundary } from 'streamkit/ui/ErrorBoundary.tsx';
-import { checkForUpdate, fetchReleaseNotes, type UpdateInfo } from './services/updateService';
+import { holdUpdateInstall } from 'streamkit/core/appUpdate.ts';
+import { checkForUpdate, fetchReleaseNotes, installUpdate, type UpdateInfo } from './services/updateService';
 import { PosterFlight } from 'streamkit/ui/PosterFlight.tsx';
 import { QuickPreview } from './components/QuickPreview';
 import { forgetSharedOrigins, returnSharedTransition, startSharedTransition } from 'streamkit/core/sharedTransition.ts';
 import { rememberFocus, restoreFocus } from 'streamkit/core/pageFocus.ts';
-import { handlePlaybackProgress as autoDownloadOnProgress } from './services/autoDownload';
+import { handlePlaybackProgress as autoDownloadOnProgress, deleteWatchedDownloads } from './services/autoDownload';
 import { completedEpisodes, findCompletedDownload, findDownload, initDownloads, sourceFromDownload, subscribeDownloads, type DownloadRecord } from './services/downloadService';
 import { episodesOf, nextEpisodeIn, withinMs, type ShowEpisodes } from './services/playerEpisodes';
+import { UpdateBanner } from 'streamkit/ui/UpdateBanner.tsx';
 import { hapticLight } from './services/hapticsService';
 import { saveSessionProgress, applyPreferredQuality, type PlaybackSession } from './services/playbackSession';
 import {
@@ -196,6 +201,8 @@ export const App: React.FC = () => {
   };
   const openGenre = useCallback((genre: Genre) => {
     hapticLight();
+    // Remember what opened the list (not when switching category inside it), for the way back.
+    if (!selectedGenreRef.current) rememberFocus('genre');
     updateStack([]);
     setClosing([]);
     updateGenre(genre);
@@ -204,6 +211,7 @@ export const App: React.FC = () => {
     hapticLight();
     const genre = selectedGenreRef.current;
     if (!genre) return;
+    restoreFocus('genre');
     startClosing({ key: genreKey(genre), genre });
     updateGenre(null);
   };
@@ -285,7 +293,13 @@ export const App: React.FC = () => {
   // save (see historyService.setPlaybackActive).
   useEffect(() => {
     setPlaybackActive(nativeOpen || isPlaying);
+    // Nothing is playing: downloads watched to the end can be deleted now.
+    if (!nativeOpen && !isPlaying) void deleteWatchedDownloads();
   }, [nativeOpen, isPlaying]);
+  // A downloaded app update waits for the video to close.
+  useEffect(() => (nativeOpen || isPlaying ? holdUpdateInstall() : undefined), [nativeOpen, isPlaying]);
+  // Downloads still waiting when the app was last closed carry on.
+  useEffect(() => { void initDownloads().catch(err => console.warn('[App] downloads unavailable:', err)); }, []);
 
   // Launch update check & What's new modal
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
@@ -344,6 +358,7 @@ export const App: React.FC = () => {
     }
   }, [currentVersion]);
 
+  const whatsNew = userFacingNotes(whatsNewNotes);
   const dismissWhatsNew = () => {
     writeLocal(LAST_SEEN_VERSION_KEY, currentVersion);
     setShowWhatsNew(false);
@@ -639,6 +654,8 @@ export const App: React.FC = () => {
     startTime = 0,
     options: { fresh?: boolean } = {}
   ) => {
+    // A history removal still waiting for Undo is done first, so it can't wipe what is about to play.
+    commitRemoval();
     const requestId = ++playRequestRef.current;
     lastPlayRequestRef.current = { anime, episode, mode };
     const isNative = Capacitor.isNativePlatform();
@@ -976,30 +993,12 @@ export const App: React.FC = () => {
       {/* Update available: a slim card above the dock on Home only. It used to float over the top
           of every screen, covering the back button and header of title, genre and search pages. */}
       {availableUpdate && showUpdateBanner && atHome && (
-        <div className="update-banner animate-fade-in" role="status">
-          <DownloadCloud size={20} color="var(--accent-primary)" style={{ flexShrink: 0 }} aria-hidden="true" />
-          <div style={{ minWidth: 0, flex: 1 }}>
-            <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-primary)' }}>
-              Update available: v{availableUpdate.version}
-            </div>
-            <div style={{ fontSize: '11px', color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              See what's new and install it from Settings
-            </div>
-          </div>
-          <button
-            onClick={() => { setShowUpdateBanner(false); switchTab('settings'); }}
-            className="interactive update-banner-cta"
-          >
-            Update
-          </button>
-          <button
-            onClick={() => setShowUpdateBanner(false)}
-            className="interactive update-banner-close"
-            aria-label="Dismiss update notice"
-          >
-            <X size={18} />
-          </button>
-        </div>
+        <UpdateBanner
+          update={availableUpdate}
+          install={installUpdate}
+          onDetails={() => switchTab('settings')}
+          onDismiss={() => setShowUpdateBanner(false)}
+        />
       )}
 
       <div data-covered={animeStack.length > 0 || !!selectedGenre} style={{ flex: 1, position: 'relative', minHeight: 0, '--tab-dir': tabDir } as React.CSSProperties}>
@@ -1007,7 +1006,6 @@ export const App: React.FC = () => {
           <HomeScreen
             onSelectAnime={pushAnime}
             onResumeEpisode={handleOpenFromHistory}
-            onOpenSearch={() => switchTab('search')}
             onSelectGenre={openGenre}
             paused={covered || currentTab !== 'home'}
           />
@@ -1094,6 +1092,8 @@ export const App: React.FC = () => {
         onSelect={switchTab}
       />
 
+      {!isPlaying && !nativeOpen && <UndoToast />}
+
       {/* What's new dialog once after update */}
       {/* No connection: say so, and point at what still works. */}
       {!isPlaying && !nativeOpen && <OfflineBanner onOpenDownloads={() => switchTab('library')} />}
@@ -1124,9 +1124,14 @@ export const App: React.FC = () => {
                 What's New in v{currentVersion}
               </h3>
             </div>
-            <p style={{ fontSize: '13px', color: 'var(--text-secondary)', lineHeight: 1.5, marginBottom: '18px', whiteSpace: 'pre-wrap', maxHeight: '45vh', overflowY: 'auto', userSelect: 'text' }}>
-                {whatsNewNotes ?? 'This version includes fixes and improvements.'}
-            </p>
+            {whatsNew.items.length > 0 ? (
+              <ul className="whats-new-list">
+                {whatsNew.items.map(item => <li key={item}>{item}</li>)}
+                {whatsNew.more > 0 && <li className="whats-new-more">…and {whatsNew.more} more {whatsNew.more === 1 ? 'change' : 'changes'}</li>}
+              </ul>
+            ) : (
+              <p className="whats-new-list whats-new-empty">This version includes fixes and improvements.</p>
+            )}
             <button
               onClick={dismissWhatsNew}
               data-autofocus

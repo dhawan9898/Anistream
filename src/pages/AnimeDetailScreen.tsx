@@ -8,8 +8,10 @@ import { getEpisodes, type AnimeItem, type EpisodeItem } from '../providers/aniC
 import {
   toggleBookmark,
   getBookmarks,
+  isSameTitle,
   getUserPreferences,
   getTitlePreferredMode,
+  saveTitlePreferredMode,
   getWatchHistory,
   getEpisodeProgress,
   episodeWatchState,
@@ -24,7 +26,8 @@ import { LONG_RUNNING_EPISODES } from '../providers/seasonService';
 import { getAnimeDetails, hasDub, resolveAnime, type AnimeDetails } from '../providers/catalogService';
 import { PosterCard } from '../components/PosterCard';
 import { DownloadButton } from '../components/DownloadButton';
-import { downloadsSupported, downloadId, startDownload, removeDownload, downloadEpisodes, episodesToDownload } from '../services/downloadService';
+import { pressable } from '../components/pressable';
+import { downloadsSupported, downloadId, startDownload, removeDownload, downloadEpisodes, episodesToDownload, pauseDownload, resumeDownload } from '../services/downloadService';
 import { useDownloads } from '../services/useDownloads';
 import { hapticLight, hapticMedium, hapticSuccess, hapticSelection } from '../services/hapticsService';
 import { Download as DownloadIcon } from 'lucide-react';
@@ -60,7 +63,9 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
 }) => {
   const [resolved, setResolved] = useState<AnimeItem | null>(/^(al|mal)-/.test(anime.id) ? null : anime);
   const [resolveError, setResolveError] = useState<string | null>(null);
+  // The "Default Audio" preference, and the audio chosen or last played for this title.
   const [mode, setMode] = useState<'sub' | 'dub'>('sub');
+  const [titleMode, setTitleMode] = useState<'sub' | 'dub' | null>(null);
   const [episodes, setEpisodes] = useState<EpisodeItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [episodesError, setEpisodesError] = useState<boolean>(false);
@@ -89,7 +94,6 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
   // A short note when the sibling app is not installed.
   const [crossNote, setCrossNote] = useState<string | null>(null);
   // A season download in progress: how many episodes were handed to the downloader so far.
-  const [bulk, setBulk] = useState<{ done: number; total: number } | null>(null);
   // Whether an English dub exists: undefined until known (the option stays
   // visible meanwhile), false hides it everywhere.
   const [dubAvailable, setDubAvailable] = useState<boolean | undefined>(
@@ -105,14 +109,11 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
     return () => window.clearTimeout(timer);
   }, []);
 
-  // The audio this title was last played in, else the user's "Default Audio"
-  // preference, instead of always starting on SUB.
   useEffect(() => {
     let cancelled = false;
-    Promise.all([getUserPreferences(), getTitlePreferredMode(anime.id)])
-      .then(([p, titleMode]) => { if (!cancelled) setMode(titleMode ?? p.defaultMode); });
+    getUserPreferences().then(p => { if (!cancelled) setMode(p.defaultMode); });
     return () => { cancelled = true; };
-  }, [anime.id]);
+  }, []);
 
   // AniList-backed entries (opened from a suggestion) first need their
   // real streaming-site entry. (App keys this screen by anime id, so this
@@ -141,13 +142,18 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
     // library changes instead of showing what was stored when it opened.
     const loadLibrary = () => {
       getBookmarks().then(bookmarks => {
-        if (!cancelled) setIsBookmarked(bookmarks.some(b => b.id === resolved.id));
+        if (!cancelled) setIsBookmarked(bookmarks.some(b => isSameTitle(b, [resolved, anime])));
       });
       getWatchHistory().then(list => {
         if (!cancelled) setHistory(list.find(h => h.animeId === resolved.id) || null);
       });
       getEpisodeProgress(resolved.id).then(map => {
         if (!cancelled) setProgress(map);
+      });
+      // Reread with the rest: the audio can be switched inside the player too. A page opened from a
+      // suggestion also has the id it was opened with.
+      Promise.all([getTitlePreferredMode(resolved.id), getTitlePreferredMode(anime.id)]).then(([own, opened]) => {
+        if (!cancelled) setTitleMode(own ?? opened);
       });
     };
     loadLibrary();
@@ -169,7 +175,7 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
       cancelled = true;
       unsubscribe();
     };
-  }, [resolved]);
+  }, [resolved, anime]);
 
   useEffect(() => {
     if (!resolved) return;
@@ -207,8 +213,9 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
   };
 
   const shown = resolved || anime;
-  // Respect user's last choice of language (from title history or preferences)
-  const playMode: 'sub' | 'dub' = dubAvailable === false ? 'sub' : (history?.mode || mode);
+  // What Play, episode taps and downloads use: this title's choice, else how it was last watched,
+  // else the preference.
+  const playMode: 'sub' | 'dub' = dubAvailable === false ? 'sub' : (titleMode ?? history?.mode ?? mode);
   // What the player is told about the title (it hides its own dub option too).
   const playAnime = resolved
     ? { ...resolved, dubCount: dubAvailable === undefined ? resolved.dubCount : dubAvailable ? (resolved.dubCount || 1) : 0 }
@@ -216,13 +223,20 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
 
   const handleBookmarkToggle = async () => {
     if (!resolved) return;
-    const nowSaved = await toggleBookmark(resolved);
+    const nowSaved = await toggleBookmark(resolved, anime);
     setIsBookmarked(nowSaved);
     if (nowSaved) {
       hapticSuccess();
     } else {
       hapticLight();
     }
+  };
+
+  const chooseMode = (next: 'sub' | 'dub') => {
+    hapticSelection();
+    setTitleMode(next);
+    void saveTitlePreferredMode(anime.id, next);
+    if (resolved) void saveTitlePreferredMode(resolved.id, next);
   };
 
   const handleBack = () => {
@@ -241,11 +255,10 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
     if (!resolved) return;
     if (!playAnime) return;
     hapticMedium();
-    const historyMode = dubAvailable === false ? 'sub' : history?.mode;
     if (upNext) {
-      onPlayEpisode(playAnime, upNext, historyMode || playMode);
+      onPlayEpisode(playAnime, upNext, playMode);
     } else if (history) {
-      const item = { ...history, mode: historyMode || history.mode };
+      const item = { ...history, mode: playMode };
       onResume(playAnime, isEpisodeFinished(item) ? { ...item, currentTime: 0 } : item);
     } else if (episodes.length > 0) {
       onPlayEpisode(playAnime, episodes[0], playMode);
@@ -420,6 +433,22 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
               <span>{playLabel}</span>
             </button>
 
+            {resolved && dubAvailable !== false && (
+              <div className="seg-track audio-switch" role="group" aria-label="Audio">
+                {(['sub', 'dub'] as const).map(m => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => chooseMode(m)}
+                    className={`interactive seg-pill ${playMode === m ? 'active' : ''}`}
+                    aria-pressed={playMode === m}
+                  >
+                    <span>{m === 'sub' ? 'Sub' : 'Dub'}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
             {history && history.duration > 0 && !upNext && !isEpisodeFinished(history) && (
               <div className="detail-progress">
                 <div><i style={{ transform: `scaleX(${Math.min(1, history.currentTime / history.duration)})` }} /></div>
@@ -551,22 +580,18 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
                 {/* Download the whole season (or the range shown), one episode after another. */}
                 {canDownload && playAnime && (() => {
                   const left = episodesToDownload(shown.id, listEpisodes, playMode);
-                  if (left === 0 && !bulk) return null;
+                  if (left === 0) return null;
                   return (
                     <button
                       onClick={() => {
-                        if (bulk) return;
                         hapticSelection();
-                        setBulk({ done: 0, total: left });
-                        void downloadEpisodes(playAnime, listEpisodes, playMode, (done, total) => setBulk({ done, total }))
-                          .finally(() => setBulk(null));
+                        void downloadEpisodes(playAnime, listEpisodes, playMode);
                       }}
-                      disabled={!!bulk}
                       className="interactive glass-pill"
                       style={{ alignSelf: 'flex-start', marginBottom: '8px', padding: '8px 14px', borderRadius: 'var(--radius-pill)', fontSize: '13px', fontWeight: 700, color: 'var(--text-primary)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                     >
                       <DownloadIcon size={15} aria-hidden="true" />
-                      {bulk ? `Starting downloads ${bulk.done}/${bulk.total}…` : `Download ${left} episode${left === 1 ? '' : 's'}`}
+                      {`Download ${left} episode${left === 1 ? '' : 's'}`}
                     </button>
                   );
                 })()}
@@ -606,31 +631,13 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
                   };
                   const expanded = expandedEp === ep.id;
                   return (
+                    // Tapping the row (or Enter on a remote) plays; the chevron opens the description.
                     <div
                       key={ep.id}
-                      role="button"
-                      tabIndex={0}
-                      aria-expanded={expanded}
-                      // Tapping the tile opens (or closes) its description; opening
-                      // another one closes this one. Only the thumbnail plays.
-                      onClick={() => { hapticSelection(); openEpisode(ep, !expanded); }}
-                      onKeyDown={e => {
-                        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
-                          e.preventDefault();
-                          openEpisode(ep, !expanded);
-                        }
-                      }}
-                      className={`media-row${expanded ? ' open' : ''}${watchState === 'finished' && !isLastWatched ? ' done' : ''}`}
-                      aria-label={`Episode ${ep.number}${status ? `, ${status}` : ''}`}
+                      {...pressable(`Play episode ${ep.number}${status ? `, ${status}` : ''}`, play)}
+                      className={`media-row episode-row${expanded ? ' open' : ''}${watchState === 'finished' && !isLastWatched ? ' done' : ''}`}
                     >
-                      <div
-                        role="button"
-                        tabIndex={0}
-                        aria-label={`Play episode ${ep.number}`}
-                        onClick={e => { e.stopPropagation(); play(); }}
-                        onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); play(); } }}
-                        className="interactive media-row-thumb"
-                      >
+                      <div className="media-row-thumb">
                         <FadeImage src={info?.thumbnail || shown.banner || shown.poster} alt="" loading="lazy" />
                         <span className="play-mark"><Play size={14} fill="currentColor" /></span>
                         {watchState === 'partial' && <span className="bar"><i style={{ transform: `scaleX(${pct / 100})` }} /></span>}
@@ -649,13 +656,26 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
                         )}
                       </div>
 
-                      {canDownload && playAnime && (
-                        <DownloadButton
-                          record={dl}
-                          onStart={() => { hapticSelection(); startDownload(playAnime, ep, playMode).catch(err => console.warn('[downloads] start failed:', err)); }}
-                          onRemove={() => { hapticLight(); void removeDownload(downloadId(shown.id, ep.id, playMode)); }}
-                        />
-                      )}
+                      <div className="media-row-actions">
+                        {canDownload && playAnime && (
+                          <DownloadButton
+                            record={dl}
+                            onStart={() => { hapticSelection(); startDownload(playAnime, ep, playMode).catch(err => console.warn('[downloads] start failed:', err)); }}
+                            onPause={() => { hapticLight(); void pauseDownload(downloadId(shown.id, ep.id, playMode)); }}
+                            onResume={() => { hapticLight(); void resumeDownload(downloadId(shown.id, ep.id, playMode)); }}
+                            onRemove={() => { hapticLight(); void removeDownload(downloadId(shown.id, ep.id, playMode)); }}
+                          />
+                        )}
+                        <button
+                          type="button"
+                          className="interactive row-more"
+                          aria-expanded={expanded}
+                          aria-label={`Description of episode ${ep.number}`}
+                          onClick={e => { e.stopPropagation(); hapticSelection(); openEpisode(ep, !expanded); }}
+                        >
+                          <ChevronDown size={20} aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
                   );
                 })}

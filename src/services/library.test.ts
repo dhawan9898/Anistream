@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {
   saveWatchProgress, getWatchHistory, getEpisodeLog, getEpisodeProgress, removeWatchHistoryItem, clearWatchHistory,
   toggleBookmark, getBookmarks, getUserPreferences, saveUserPreferences, DEFAULT_PREFERENCES,
-  exportBackup, importBackup, saveTitlePreferredMode, getTitlePreferredMode, subscribeLibraryChanges
+  exportBackup, importBackup, saveTitlePreferredMode, getTitlePreferredMode, subscribeLibraryChanges, isSameTitle
 } from './historyService.ts';
 import type { WatchHistoryItem } from './historyService.ts';
 import type { AnimeItem } from '../providers/aniCliCore.ts';
@@ -139,4 +139,19 @@ test('importing rejects other apps\' files and junk, and drops invalid entries',
   const p = await getUserPreferences();
   assert.equal(p.defaultMode, 'sub');
   assert.equal(p.autoDownloadNext, 5);
+});
+
+test('a title saved from Coming Soon is the same title on the site once it is out', async () => {
+  const soon = { ...anime('al-7'), title: 'Sky Garden', altTitles: ['Sora no Niwa'] };
+  const site = { ...anime('sora-no-niwa-12'), title: 'Sora no Niwa' };
+  const sequel = { ...anime('sora-no-niwa-2-13'), title: 'Sora no Niwa Season 2' };
+  assert.equal(isSameTitle(soon, site), true);
+  assert.equal(isSameTitle(soon, sequel), false);
+  assert.equal(isSameTitle({ ...soon, title: 'K-On!', altTitles: [] }, { ...site, title: 'K-On!!' }), false);
+  // Two site entries are matched by id only.
+  assert.equal(isSameTitle(site, { ...site, id: 'other-9' }), false);
+
+  await toggleBookmark(soon);
+  assert.equal(await toggleBookmark(site), false, 'removes it instead of saving it twice');
+  assert.deepEqual(await getBookmarks(), []);
 });

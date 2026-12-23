@@ -1,6 +1,6 @@
-// sync-native.mjs - Copies the native pieces shared by both apps (the player: its
-// Java sources, layout, drawables and fonts) into an Android project, stamping the
-// app's package name into the Java sources.
+// sync-native.mjs - Copies the native pieces shared by both apps (the player, downloads,
+// the updater and their resources) into an Android project, stamping the app's package
+// name into the Java sources.
 //
 // CLI:   node sync-native.mjs --package com.example.app --java <dir> --res <dir> [--check true]
 // --check only reports drift (exit 1) instead of writing.
