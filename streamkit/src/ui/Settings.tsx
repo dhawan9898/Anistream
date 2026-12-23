@@ -1,11 +1,11 @@
 // Settings.tsx - The building blocks of the Settings screen, shared by AniStream and CineStream (and
 // copied in Compose by Mangapill's ui/components/Kit.kt), so all three screens look and read alike:
-// an upper-case section label, a rounded card, and rows of [icon] title / one-line hint [trailing].
+// a section label, a rounded card, and rows of [icon] title / one-line hint [trailing].
 import React from 'react';
 
 export const SettingsSection: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => (
   <section style={{ marginBottom: '26px' }}>
-    <h2 style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.7px', margin: '0 4px 10px' }}>
+    <h2 style={{ fontSize: '15px', fontWeight: 700, color: 'var(--text-secondary)', margin: '0 4px 10px' }}>
       {title}
     </h2>
     <div className="glass-panel" style={{ borderRadius: 'var(--radius-lg)', overflow: 'hidden' }}>
@@ -20,8 +20,8 @@ export const SettingsIcon: React.FC<{ danger?: boolean; children: React.ReactNod
   <div style={{
     width: '36px', height: '36px', borderRadius: 'var(--radius-sm)', flexShrink: 0,
     display: 'flex', alignItems: 'center', justifyContent: 'center',
-    background: danger ? 'var(--accent-danger-bg)' : 'var(--accent-soft, rgba(229, 9, 20, 0.14))',
-    color: danger ? 'var(--accent-danger)' : 'var(--accent-primary)'
+    background: danger ? 'var(--accent-danger-bg)' : 'var(--ghost)',
+    color: danger ? 'var(--accent-danger)' : 'var(--text-primary)'
   }}>
     {children}
   </div>
@@ -57,7 +57,7 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({ icon, title, hint, tra
     >
       <SettingsIcon danger={danger}>{icon}</SettingsIcon>
       <div style={{ flex: 1, minWidth: 0 }}>
-        <h4 style={{ fontSize: '15px', fontWeight: 700, color: danger ? 'var(--accent-danger)' : 'var(--text-primary)', letterSpacing: '-0.2px' }}>{title}</h4>
+        <h3 style={{ fontSize: '15px', fontWeight: 700, color: danger ? 'var(--accent-danger)' : 'var(--text-primary)', letterSpacing: '-0.2px' }}>{title}</h3>
         {hint != null && hint !== '' && (
           <p style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px', lineHeight: 1.35 }}>{hint}</p>
         )}
@@ -95,7 +95,7 @@ export interface ChoiceRowProps<T extends string> {
 export function ChoiceRow<T extends string>({ title, hint, options, value, onSelect, disabled, first }: ChoiceRowProps<T>) {
   return (
     <div style={{ ...(first ? {} : divider), padding: '14px 16px 16px', opacity: disabled ? 0.45 : 1 }}>
-      <h4 style={{ fontSize: '15px', fontWeight: 700, color: 'var(--text-primary)', letterSpacing: '-0.2px' }}>{title}</h4>
+      <h3 style={{ fontSize: '15px', fontWeight: 700, color: 'var(--text-primary)', letterSpacing: '-0.2px' }}>{title}</h3>
       {hint && <p style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px', lineHeight: 1.35 }}>{hint}</p>}
       <div className="seg-track" style={{ marginTop: '12px' }}>
         {options.map(o => (

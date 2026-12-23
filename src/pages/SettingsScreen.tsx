@@ -178,12 +178,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
 
   return (
     <div className="screen-scroll" style={{ paddingBottom: '108px' }}>
-      <div style={{
-        position: 'sticky', top: 0, zIndex: 30, backgroundColor: 'var(--bg-main)',
-        padding: 'calc(var(--safe-top) + 16px) 20px 14px 20px', borderBottom: '1px solid var(--border-subtle)',
-        display: 'flex', alignItems: 'center', justifyContent: 'space-between'
-      }}>
-        <h1 style={{ fontSize: '22px', fontWeight: 800, color: 'var(--text-primary)' }}>Settings</h1>
+      <div className="screen-bar" style={{ justifyContent: 'space-between' }}>
+        <h1 className="screen-title">Settings</h1>
         <AccountAvatarButton />
       </div>
 

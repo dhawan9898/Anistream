@@ -10,9 +10,10 @@ import { Home as HomeIcon, Search as SearchIcon, Library, Settings as SettingsIc
 import { Dock, type DockTab } from 'streamkit/ui/Dock.tsx';
 import { ScreenBoundary } from 'streamkit/ui/ErrorBoundary.tsx';
 import { checkForUpdate, fetchReleaseNotes, type UpdateInfo } from './services/updateService';
-import { SharedElementTransitionOverlay } from './components/SharedElementTransitionOverlay';
+import { PosterFlight } from 'streamkit/ui/PosterFlight.tsx';
 import { QuickPreview } from './components/QuickPreview';
-import { startSharedTransition } from './services/sharedTransitionService';
+import { forgetSharedOrigins, returnSharedTransition, startSharedTransition } from 'streamkit/core/sharedTransition.ts';
+import { rememberFocus, restoreFocus } from 'streamkit/core/pageFocus.ts';
 import { handlePlaybackProgress as autoDownloadOnProgress } from './services/autoDownload';
 import { completedEpisodes, findCompletedDownload, initDownloads, sourceFromDownload, type DownloadRecord } from './services/downloadService';
 import { hapticLight } from './services/hapticsService';
@@ -84,6 +85,7 @@ const TABS: DockTab<Tab>[] = [
 ];
 
 // How long a closing screen keeps sliding out before it is removed.
+// Matches --dur-leave in stage.css.
 const OVERLAY_EXIT_MS = 240;
 
 // A screen that has been popped but is still animating out. It keeps the key
@@ -105,6 +107,7 @@ const genreKey = (genre: Genre) => `genre-${genre.slug}`;
 
 export const App: React.FC = () => {
   const [currentTab, setCurrentTab] = useState<Tab>('home');
+  const [tabDir, setTabDir] = useState(0);
   // Tabs are mounted the first time they are visited and then kept alive
   // (hidden, not destroyed), so coming back to one keeps its scroll position
   // and loaded content instead of rebuilding and refetching it.
@@ -121,8 +124,10 @@ export const App: React.FC = () => {
   const selectedGenreRef = useRef<Genre | null>(null);
   const currentTabRef = useRef<Tab>('home');
 
-  // Overlay keys of title pages opened by a poster flight (they fade in; see index.css).
+  // Overlay keys of title pages opened by a poster flight (they fade in; see stage.css), and of
+  // those closing while their poster flies home (they fade out).
   const sharedOpenKeys = useRef<Set<string>>(new Set());
+  const sharedBackKeys = useRef<Set<string>>(new Set());
   const closingTimers = useRef<number[]>([]);
   useEffect(() => () => closingTimers.current.forEach(t => window.clearTimeout(t)), []);
 
@@ -139,6 +144,7 @@ export const App: React.FC = () => {
     closingTimers.current.push(window.setTimeout(() => {
       setClosing(list => list.filter(c => c.key !== overlay.key));
       sharedOpenKeys.current.delete(overlay.key);
+      sharedBackKeys.current.delete(overlay.key);
     }, OVERLAY_EXIT_MS + 60));
   };
 
@@ -148,11 +154,12 @@ export const App: React.FC = () => {
     const stack = animeStackRef.current;
     const key = animeKey(stack.length, anime);
     if (rect) {
-      startSharedTransition(rect, anime);
+      startSharedTransition(rect, anime, key);
       sharedOpenKeys.current.add(key);
     } else {
       sharedOpenKeys.current.delete(key);
     }
+    rememberFocus(key);
     setClosing(list => list.filter(c => c.key !== key));
     updateStack([...stack, anime]);
   }, []);
@@ -170,7 +177,10 @@ export const App: React.FC = () => {
     const stack = animeStackRef.current;
     if (stack.length === 0) return;
     const top = stack[stack.length - 1];
-    startClosing({ key: animeKey(stack.length - 1, top), anime: top });
+    const key = animeKey(stack.length - 1, top);
+    if (sharedOpenKeys.current.has(key) && returnSharedTransition(key)) sharedBackKeys.current.add(key);
+    restoreFocus(key);
+    startClosing({ key, anime: top });
     updateStack(stack.slice(0, -1));
   };
   const openGenre = useCallback((genre: Genre) => {
@@ -188,6 +198,9 @@ export const App: React.FC = () => {
   };
   const switchTab = (tab: Tab) => {
     hapticLight();
+    forgetSharedOrigins();
+    // The new screen comes in from the side its tab is on.
+    setTabDir(Math.sign(TABS.findIndex(t => t.id === tab) - TABS.findIndex(t => t.id === currentTabRef.current)));
     updateStack([]);
     updateGenre(null);
     setClosing([]);
@@ -730,14 +743,14 @@ export const App: React.FC = () => {
 
   // Continue Watching / Library history: open the title page (with its
   // Resume button, episode list, etc.) rather than starting playback.
-  const handleOpenFromHistory = (historyItem: WatchHistoryItem) => {
+  const handleOpenFromHistory = (historyItem: WatchHistoryItem, rect?: DOMRect) => {
     const anime: AnimeItem = {
       id: historyItem.animeId,
       title: historyItem.animeTitle,
       poster: historyItem.poster,
       type: 'TV'
     };
-    pushAnime(anime);
+    pushAnime(anime, rect);
   };
 
   // Library: play that very episode, continuing where it was left.
@@ -860,7 +873,7 @@ export const App: React.FC = () => {
   const renderOverlays = () => {
     const nodes: React.ReactNode[] = [];
     const push = (key: string, leaving: boolean, node: React.ReactNode, onBack?: () => void) => {
-      nodes.push(<div key={key} className={`overlay${leaving ? ' leaving' : ''}${sharedOpenKeys.current.has(key) ? ' shared-open' : ''}`}><ScreenBoundary onBack={onBack}><Suspense fallback={null}>{node}</Suspense></ScreenBoundary></div>);
+      nodes.push(<div key={key} className={`overlay${leaving ? ' leaving' : ''}${sharedOpenKeys.current.has(key) ? ' shared-open' : ''}${sharedBackKeys.current.has(key) ? ' shared-back' : ''}`}><ScreenBoundary onBack={onBack}><Suspense fallback={null}>{node}</Suspense></ScreenBoundary></div>);
     };
 
     // Genre page (open, or sliding out)
@@ -956,7 +969,7 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      <div style={{ flex: 1, position: 'relative', minHeight: 0 }}>
+      <div data-covered={animeStack.length > 0 || !!selectedGenre} style={{ flex: 1, position: 'relative', minHeight: 0, '--tab-dir': tabDir } as React.CSSProperties}>
         {tabPane('home', (
           <HomeScreen
             onSelectAnime={pushAnime}
@@ -988,7 +1001,7 @@ export const App: React.FC = () => {
         ))}
 
         {renderOverlays()}
-        <SharedElementTransitionOverlay />
+        <PosterFlight />
         <QuickPreview onOpenDetails={anime => pushAnime(anime)} />
       </div>
 

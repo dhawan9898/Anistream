@@ -35,3 +35,11 @@
   font-weight: 800;
   src: url(../../assets/fonts/outfit-latin-800-normal.woff2) format('woff2');
 }
+/* Unbounded (OFL), latin subset: the display face for titles and the wordmark. */
+@font-face {
+  font-family: 'Unbounded';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url(../../assets/fonts/unbounded-latin-600-normal.woff2) format('woff2');
+}

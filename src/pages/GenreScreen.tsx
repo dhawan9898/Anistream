@@ -64,62 +64,30 @@ export const GenreScreen: React.FC<GenreScreenProps> = ({ genre, onBack, onSelec
 
   return (
     <div onScroll={handleScroll} className="screen-scroll" style={{ paddingBottom: '108px' }}>
-      <div style={{
-        position: 'sticky',
-        top: 0,
-        zIndex: 30,
-        backgroundColor: 'var(--bg-main)',
-        padding: 'calc(var(--safe-top) + 12px) 16px 12px 16px',
-        display: 'flex',
-        alignItems: 'center',
-        gap: '12px'
-      }}>
+      <div className="screen-bar">
         <button
           onClick={() => { hapticLight(); onBack(); }}
-          className="interactive"
+          className="interactive btn-ghost round"
           aria-label="Back"
-          style={{
-            width: '40px',
-            height: '40px',
-            margin: '0 -8px',
-            background: 'none',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            border: 'none',
-            color: 'var(--text-primary)',
-            flexShrink: 0
-          }}
         >
           <ArrowLeft size={20} />
         </button>
-        <h1 style={{ flex: 1, fontSize: '20px', fontWeight: 800, color: 'var(--text-primary)' }}>{genre.name}</h1>
+        <h1 className="screen-title browse-title" style={{ flex: 1 }}>{genre.name}</h1>
         <button
           onClick={() => { hapticLight(); setPickerOpen(true); }}
-          className="interactive glass-pill"
-          style={{
-            padding: '7px 12px',
-            borderRadius: '4px',
-            border: 'none',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '4px',
-            color: 'var(--text-primary)',
-            fontSize: '13px',
-            fontWeight: 600
-          }}
+          className="interactive btn-ghost sort-btn"
         >
           <span>Categories</span>
           <ChevronDown size={16} />
         </button>
       </div>
 
-      <div className="grid-collection" style={{ padding: '4px 16px' }}>
+      <div className="grid-collection" style={{ padding: '4px 20px' }}>
         {items.map(anime => (
           <PosterCard key={anime.id} anime={anime} onSelect={onSelectAnime} />
         ))}
         {page === 0 && loading && Array.from({ length: 9 }).map((_, i) => (
-          <div key={i} className="skeleton" style={{ borderRadius: '4px', paddingTop: '145%' }} />
+          <div key={i} className="skeleton tile-skeleton" />
         ))}
       </div>
 

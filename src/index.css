@@ -167,61 +167,6 @@ body {
   color: #fff;
 }
 
-.tab-pane[data-active="true"] {
-  animation: paneIn 0.22s ease-out both;
-}
-
-.overlay {
-  position: absolute;
-  inset: 0;
-  z-index: 20;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-main);
-  box-shadow: -14px 0 32px rgba(0, 0, 0, 0.35);
-  animation: overlayIn 0.34s cubic-bezier(0.32, 0.72, 0, 1) both;
-}
-
-.overlay.leaving {
-  animation: overlayOut 0.24s cubic-bezier(0.32, 0, 0.67, 0) both;
-}
-
-/* A title page opened by flying a poster to it (SharedElementTransitionOverlay)
-   only fades in - it must not slide or scale, or the poster's target would be
-   moving. The class stays on the page for its whole life: switching the
-   animation off when the flight ends would restart the page's own slide-in
-   (the page visibly "refreshing"). */
-.overlay.shared-open:not(.leaving) {
-  animation: overlayFadeIn 0.32s ease-out both;
-}
-
-@keyframes overlayFadeIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-@keyframes overlayIn {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 18px, 0) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-}
-
-@keyframes overlayOut {
-  from {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-  to {
-    opacity: 0;
-    transform: translate3d(0, 20px, 0) scale(0.98);
-  }
-}
-
 :root[data-theme="light"] .glass-pill {
   background: rgba(15, 23, 42, 0.05);
   border: 1px solid rgba(15, 23, 42, 0.08);
@@ -259,16 +204,6 @@ body {
     transform: translateY(-5px) scale(1.025);
     box-shadow: var(--card-shadow-hover);
   }
-}
-
-/* Poster tiles: the rounded poster inside carries the shadow. The wrapper is
-   a plain rectangle, so a shadow on it showed as a square card behind the
-   poster's rounded corners. */
-.poster-card,
-.poster-card:hover,
-.poster-card:active {
-  box-shadow: none;
-  background: transparent;
 }
 
 .card-bouncy:active {
@@ -312,14 +247,6 @@ body {
 
 .seg-pill:active {
   transform: scale(0.95);
-}
-
-.seg-pill.active {
-  background: var(--select-bg) !important;
-  color: var(--select-text) !important;
-  box-shadow: var(--select-shadow) !important;
-  font-weight: 700;
-  border-color: var(--select-border) !important;
 }
 
 /* Library tabs: labels never wrap ("History (0)" used to break onto two lines on
@@ -403,118 +330,6 @@ body {
   width: 29px;
 }
 
-/* Floating Hero Carousel Tile (Apple TV style) */
-/* Each slide is its own floating card, so a swipe moves the whole tile (frame, shadow and text),
-   not just the picture inside a fixed frame. */
-.hero-carousel-container {
-  position: relative;
-  margin: 10px 0 20px 0;
-}
-
-@media (min-width: 768px) {
-  .hero-carousel-container {
-    max-width: 912px;
-    margin: 16px auto 26px auto;
-  }
-}
-
-.hero-track {
-  display: flex;
-  gap: 12px;
-  overflow-x: auto;
-  scroll-snap-type: x mandatory;
-  overscroll-behavior-x: contain;
-  scrollbar-width: none;
-  -webkit-overflow-scrolling: touch;
-  /* Room for the cards' shadow, which the scroller would otherwise clip. */
-  padding: 0 16px 22px 16px;
-  margin-bottom: -22px;
-  scroll-padding: 0 16px;
-}
-
-.hero-track::-webkit-scrollbar {
-  display: none;
-}
-
-.hero-slide {
-  position: relative;
-  flex: 0 0 100%;
-  width: 100%;
-  scroll-snap-align: center;
-  scroll-snap-stop: always;
-  overflow: hidden;
-  border-radius: var(--radius-lg);
-  box-shadow: 0 16px 34px -10px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.12), inset 0 1px 1px rgba(255, 255, 255, 0.2);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: #0f0f14;
-  transform: translateZ(0);
-}
-
-.hero-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-  border-radius: var(--radius-lg);
-  transform: scale(1.005);
-  transition: transform 0.6s cubic-bezier(0.25, 1, 0.5, 1);
-}
-
-.hero-slide:hover .hero-img {
-  transform: scale(1.03);
-}
-
-.hero-overlay {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  /* Room below the buttons for the page dots (they sat on the bottom edge of Play / Watch Now). */
-  padding: 24px 20px 46px 20px;
-  background: linear-gradient(180deg, rgba(11, 11, 14, 0.05) 0%, rgba(11, 11, 14, 0.35) 45%, rgba(11, 11, 14, 0.95) 92%);
-  border-radius: var(--radius-lg);
-  pointer-events: none;
-}
-
-.hero-overlay > * {
-  pointer-events: auto;
-}
-
-.hero-rank {
-  background: var(--accent-primary);
-  color: #fff;
-  font-size: 11px;
-  font-weight: 800;
-  padding: 4px 10px;
-  border-radius: var(--radius-xs);
-  letter-spacing: 0.3px;
-  box-shadow: 0 2px 8px rgba(229, 9, 20, 0.4);
-}
-
-.hero-play, .hero-list {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  height: 46px;
-  border-radius: var(--radius-md);
-  border: none;
-  font-size: 15px;
-  font-weight: 700;
-  box-shadow: var(--shadow-sm);
-  transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.3s ease;
-}
-
-.hero-play:hover, .hero-list:hover {
-  transform: translateY(-2px) scale(1.02);
-  box-shadow: var(--shadow-lg);
-}
-
-.hero-play:active, .hero-list:active {
-  transform: scale(0.96);
-}
-
 /* Apple-style floating toast notification */
 .apple-toast {
   position: fixed;
@@ -544,44 +359,6 @@ body {
   to { opacity: 1; transform: translate(-50%, 0) scale(1); }
 }
 
-.hero-dots {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  bottom: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 5px 12px;
-  background: rgba(15, 15, 20, 0.65);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: var(--radius-pill);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
-  pointer-events: auto;
-  z-index: 5;
-}
-
-.hero-dot {
-  pointer-events: auto;
-  width: 6px;
-  height: 6px;
-  padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.38);
-  transition: width 0.35s cubic-bezier(0.34, 1.56, 0.64, 1), background-color 0.25s ease, border-radius 0.25s ease;
-}
-
-.hero-dot.active {
-  background: #fff;
-  width: 18px;
-  border-radius: 4px;
-  box-shadow: 0 0 10px rgba(255, 255, 255, 0.6);
-}
-
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
@@ -601,7 +378,6 @@ body {
   --border-subtle: rgba(255, 255, 255, 0.11);
   --border-hover: rgba(255, 255, 255, 0.25);
   --border-glow: rgba(255, 31, 41, 0.55);
-
 
   --accent-primary: #ff1f29;
   --accent-secondary: #ff4d55;
@@ -630,7 +406,6 @@ body {
   --border-hover: rgba(255, 255, 255, 0.24);
   --border-glow: rgba(56, 189, 248, 0.45);
 
-
   --accent-primary: #38bdf8;
   --accent-secondary: #818cf8;
   --accent-hover: #60a5fa;
@@ -646,7 +421,6 @@ body {
   --card-shadow: 0 10px 28px rgba(0, 0, 0, 0.6);
   --bg-dock: rgba(19, 30, 51, 0.82);
 }
-
 
 /* Accent helpers follow each theme's accent colour. */
 :root[data-theme="slate"] {
@@ -707,7 +481,6 @@ body {
 :root[data-glass="clear"] .seg-track { background-color: var(--clear-fill); border-color: var(--clear-edge-soft); }
 :root[data-glass="clear"] .glass-pill-dark,
 :root[data-glass="clear"] .glass-panel-dark,
-:root[data-glass="clear"] .hero-dots,
 :root[data-glass="clear"] .apple-toast { background: var(--clear-dark-fill); }
 /* Badges and overlay chips that set their own dark fill + blur inline. */
 :root[data-glass="clear"] [style*="blur("]:not([data-modal-root]):not([data-modal-root] *) { background-color: var(--clear-dark-fill) !important; }
@@ -841,27 +614,8 @@ body {
 h1, h2, h3 { text-wrap: balance; }
 p { text-wrap: pretty; }
 
-/* Rails settle on a poster edge after a swipe instead of stopping mid-card. */
-.rail { scroll-snap-type: x proximity; scroll-padding-inline: 20px; }
-.rail > * { scroll-snap-align: start; }
-
 /* Keyboard focus on cards follows their rounded shape. */
 .card-bouncy:focus-visible { outline-offset: 3px; border-radius: var(--radius-md); }
-
-/* Rails inside a column-flex screen must keep their natural height; without this the
-   Search chip row was squeezed to a 20px sliver and its pills were clipped. */
-.rail { flex-shrink: 0; }
-
-/* Top Searches: a single full-width column looked stretched on tablets and desktops. */
-.top-search-list { display: grid; grid-template-columns: 1fr; gap: 10px; }
-@media (min-width: 720px) { .top-search-list { grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); } }
-
-/* Detail screen on wide windows: a 1300px Play bar and tab strip look stretched, so cap them. */
-@media (min-width: 900px) {
-  .detail-play { max-width: 420px; }
-  .detail-tabs { max-width: 560px; }
-  .hero-play { max-width: 280px; }
-}
 
 /* Settings: keep the rows a readable width on wide windows instead of spanning the whole screen. */
 @media (min-width: 900px) {
