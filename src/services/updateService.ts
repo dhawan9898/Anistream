@@ -1,8 +1,15 @@
 // updateService.ts - Finds newer versions on GitHub releases and installs them
 import { Capacitor } from '@capacitor/core';
 import { DownloadsPlugin } from '../plugins/downloadsPlugin';
+import { userFacingNotes } from './releaseNotes.ts';
 
 declare const __APP_VERSION__: string;
+
+/** The release's changes as "• " lines for the update card in Settings. */
+function notesForUpdateCard(body: string | undefined): string {
+  const { items, more } = userFacingNotes(body);
+  return [...items.map(i => `• ${i}`), ...(more ? [`…and ${more} more`] : [])].join('\n');
+}
 
 export interface UpdateInfo {
   version: string;
@@ -83,7 +90,7 @@ export async function checkForUpdate(
     version,
     tagName,
     releaseName: data.name || tagName,
-    releaseNotes: data.body || '',
+    releaseNotes: notesForUpdateCard(data.body),
     apkUrl: apkAsset.browser_download_url,
     size: apkAsset.size,
     publishedAt: data.published_at || '',
@@ -122,7 +129,7 @@ export async function fetchReleaseNotes(version: string, repo = 'dhawan9898/Anis
     });
     if (!res.ok) return null;
     const body = ((await res.json()) as { body?: unknown }).body;
-    return typeof body === 'string' && body.trim() ? body.trim().slice(0, 4000) : null;
+    return typeof body === 'string' && body.trim() ? body.trim() : null;
   } catch {
     return null;
   }

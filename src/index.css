@@ -666,3 +666,10 @@ p { text-wrap: pretty; }
 
 /* Sub or dub, on the title page. */
 .detail-screen .seg-track.audio-switch { max-width: 220px; margin: 10px 0 4px; }
+
+/* "What's new": the changes as a short list. */
+.whats-new-list { margin: 0 0 18px; padding: 0 0 0 18px; max-height: 45vh; overflow-y: auto; font-size: 14px; line-height: 1.5; color: var(--text-secondary); user-select: text; }
+.whats-new-list li + li { margin-top: 6px; }
+.whats-new-list li::marker { color: var(--accent-primary); }
+.whats-new-more { list-style: none; margin-left: -18px; font-style: italic; }
+.whats-new-empty { padding: 0; }
