@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { ArrowLeft, Play, Bookmark, Check, Loader2, ChevronDown } from 'lucide-react';
+import React, { lazy, Suspense, useCallback, useState, useEffect } from 'react';
+import { ArrowLeft, ExternalLink, Play, Bookmark, Check, Loader2, ChevronDown } from 'lucide-react';
 import { CategoryPicker, type CategorySection } from 'streamkit/ui/CategoryPicker.tsx';
 import { Ambient } from 'streamkit/ui/Ambient.tsx';
 import { FadeImage } from 'streamkit/ui/FadeImage.tsx';
@@ -32,6 +32,9 @@ import { EpisodeSkeleton } from 'streamkit/ui/EpisodeSkeleton.tsx';
 import { BookOpen } from 'lucide-react';
 import { CrossApp, mangaSearchLink } from '../plugins/crossAppPlugin';
 import { Capacitor } from '@capacitor/core';
+import { saveYouTubePlace, youTubePlace, type OfficialSource } from '../services/officialSources.ts';
+
+const YouTubePlayer = lazy(() => import('streamkit/ui/YouTubePlayer.tsx').then(m => ({ default: m.YouTubePlayer })));
 
 interface AnimeDetailScreenProps {
   anime: AnimeItem;
@@ -66,6 +69,9 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
   // null = not picked by the user yet; see autoRange below.
   const [pickedRange, setActiveRange] = useState<number | null>(null);
   const [details, setDetails] = useState<AnimeDetails | null>(null);
+  // The official YouTube upload or playlist being watched.
+  const [watching, setWatching] = useState<OfficialSource | null>(null);
+  const closeWatching = useCallback(() => setWatching(null), []);
   const [tab, setTab] = useState<DetailTab>('episodes');
   const [history, setHistory] = useState<WatchHistoryItem | null>(null);
   const [expanded, setExpanded] = useState<boolean>(false);
@@ -434,6 +440,28 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
           </p>
         )}
 
+        {!!details?.official?.length && (
+          // Licensed services. YouTube plays here, in its own player; the others open their app or site.
+          <section className="detail-official" aria-label="Watch officially">
+            <h2>Watch officially</h2>
+            <div>
+              {details.official.slice(0, 10).map(s => {
+                const label = <span>{s.name}{s.note && <small>{s.note}</small>}</span>;
+                return s.youTube ? (
+                  <button key={s.url} onClick={() => { hapticMedium(); setWatching(s); }} className="interactive">
+                    <Play size={15} fill="currentColor" aria-hidden="true" />{label}
+                  </button>
+                ) : (
+                  <a key={s.url} href={s.url} target="_blank" rel="noopener noreferrer" className="interactive">
+                    <ExternalLink size={14} aria-hidden="true" />{label}
+                  </a>
+                );
+              })}
+            </div>
+            <p>Some may not be available in your country.</p>
+          </section>
+        )}
+
 
         <div className="seg-track">
           {tabs.map(t => {
@@ -660,6 +688,19 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
           )
         )}
       </div>
+      {watching?.youTube && (
+        <Suspense fallback={null}>
+          <YouTubePlayer
+            key={watching.url}
+            source={watching.youTube}
+            title={shown.title}
+            subtitle={[watching.note, 'YouTube'].filter(Boolean).join(' • ')}
+            start={youTubePlace(watching.youTube)}
+            onPosition={at => { if (watching.youTube) saveYouTubePlace(watching.youTube, at); }}
+            onClose={closeWatching}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

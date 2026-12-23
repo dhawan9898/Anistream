@@ -296,7 +296,6 @@ public class ExoPlayerActivity extends AppCompatActivity {
     private AniSkipClient.SkipInterval outroInterval;
     private boolean skipTimesFetched = false;
 
-    private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean userSeeking = false;
     private String currentMode = "sub";
     private String animeTitle;
@@ -481,6 +480,11 @@ public class ExoPlayerActivity extends AppCompatActivity {
     // the player sits in its loading state until the stream arrives.
     private void loadFromIntent(Intent intent) {
         String videoUrl = intent.getStringExtra("url");
+        boolean hasStream = videoUrl != null && !videoUrl.isEmpty();
+        // The app fetching the other audio announces it first: the current one plays on until it is here.
+        if (!hasStream && awaitedMode != null && canHandOver() && awaitedMode.equals(intent.getStringExtra("mode"))
+                && episodeNumbersMatch(intent.getStringExtra("episode"), episodeNumber)) return;
+        if (hasStream && handOverTo(intent, videoUrl, null, null)) return;
         String referer = intent.getStringExtra("referer");
         String subtitlesJson = intent.getStringExtra("subtitles");
         String qualitiesJson = intent.getStringExtra("qualities");
@@ -571,7 +575,8 @@ public class ExoPlayerActivity extends AppCompatActivity {
         long startPositionMs = intent.getLongExtra("startPositionMs", 0L);
         // Same episode coming back after an audio switch / re-resolve: the
         // position remembered by the player wins over whatever came back.
-        if (pendingResumeMs > 0 && startPositionMs <= 0
+        // (it may have played on since the app was asked).
+        if (pendingResumeMs > 0 && startPositionMs < pendingResumeMs
                 && episodeNumber != null && episodeNumber.equals(pendingResumeEpisode)) {
             startPositionMs = pendingResumeMs;
         }
@@ -603,6 +608,7 @@ public class ExoPlayerActivity extends AppCompatActivity {
     private final PlayerSession playerSession = new PlayerSession();
 
     private void releasePlayer() {
+        cancelHandover();
         playerSession.release();
         handler.removeCallbacks(subtitleSyncTicker);
         handler.removeCallbacks(progressTicker);
@@ -617,6 +623,7 @@ public class ExoPlayerActivity extends AppCompatActivity {
     // Black screen + spinner + title while JS resolves a stream - replaces
     // the old full-screen "Resolving..." overlay in the app.
     private void showLoadingState() {
+        cancelHandover();
         awaitingStream = true;
         // The old stream (if any) stays on screen, paused, until the new one
         // replaces it - a switch of audio or episode must not tear the whole
@@ -718,13 +725,18 @@ public class ExoPlayerActivity extends AppCompatActivity {
                     fallback.run();
                     return;
                 }
-                startResolved(number, mode, resumeMs, resolved, announce);
+                // A remembered link can be dead: when it does not open, look the episode up afresh, once.
+                startResolved(number, mode, resumeMs, resolved, announce, fresh ? null : () -> {
+                    NativeStreamResolver.forget(episodeId, mode);
+                    handler.postDelayed(awaitedModeTimeout, LOADING_WATCHDOG_MS + 5_000);
+                    resolveNatively(number, mode, resumeMs, true, announce, fallback);
+                });
             });
         });
     }
 
     private void startResolved(String number, String mode, long resumeMs,
-                               NativeStreamResolver.Result r, boolean announce) {
+                               NativeStreamResolver.Result r, boolean announce, final Runnable retry) {
         Intent intent = new Intent(this, ExoPlayerActivity.class);
         intent.putExtra("url", r.url);
         intent.putExtra("title", animeTitle);
@@ -746,7 +758,11 @@ public class ExoPlayerActivity extends AppCompatActivity {
             intent.putExtra("outroStartMs", r.outroStartMs);
             intent.putExtra("outroEndMs", r.outroEndMs);
         }
-        if (announce) ExoPlayerPlugin.notifyNextEpisodeStarted(animeTitle, number, mode, r.url);
+        final Runnable tellApp = () -> {
+            if (announce) ExoPlayerPlugin.notifyNextEpisodeStarted(animeTitle, number, mode, r.url);
+        };
+        if (handOverTo(intent, r.url, tellApp, retry)) return;
+        tellApp.run();
         setIntent(intent);
         loadFromIntent(intent);
     }
@@ -784,6 +800,15 @@ public class ExoPlayerActivity extends AppCompatActivity {
 
     // JS couldn't resolve a stream for the requested episode.
     void showLoadFailure(String message) {
+        // Only the other audio is missing: what is playing plays on.
+        if (canHandOver()) {
+            if (awaitedMode != null) {
+                handover.cancel();
+                handoverCommit = null;
+                endAwaitedMode(true);
+            }
+            return;
+        }
         handler.removeCallbacks(loadingWatchdog);
         awaitingStream = false;
         nextEpisodeTriggered = false;
@@ -2178,11 +2203,178 @@ public class ExoPlayerActivity extends AppCompatActivity {
 
     // Switching audio continues from the current position (sub and dub of
     // an episode are the same cut) instead of restarting the episode.
+    // ---- switching streams without a gap -------------------------------------------------------
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final StreamHandover handover = new StreamHandover(handler);
+    private final SwitchNotice switchNotice = new SwitchNotice(this, handler);
+    // The audio ("sub" / "dub") asked for while the current one plays on, until its stream takes over.
+    private String awaitedMode;
+    private final Runnable awaitedModeTimeout = () -> endAwaitedMode(true);
+    // Set only while a handover is being completed: the player initializePlayer() puts on screen.
+    private StreamHandover.Standby adopted;
+    private boolean completingHandover = false;
+    private boolean handoverPlays = true; // the viewer had it playing, not paused, at that moment
+    private Runnable handoverCommit;
+    // The seek inside the new stream's buffer takes a moment; no spinner for that.
+    private static final long SWAP_SETTLE_MS = 700;
+    private long swappedAt = -SWAP_SETTLE_MS;
+    private final Runnable lateSpinner = () -> {
+        if (player != null && player.getPlaybackState() == Player.STATE_BUFFERING) bufferingSpinner.setVisibility(View.VISIBLE);
+    };
+
+    private static String modeName(String mode) {
+        return "dub".equals(mode) ? "Dub" : "Sub";
+    }
+
+    /** Whether the stream on screen is good enough to keep playing while another one opens. */
+    private boolean canHandOver() {
+        if (player == null || awaitingStream || offlinePlayback || isFinishing()) return false;
+        int state = player.getPlaybackState();
+        return state == Player.STATE_READY || (state == Player.STATE_BUFFERING && player.getCurrentPosition() > 0);
+    }
+
+    /**
+     * Opens a stream behind the one playing. `commit` runs once it is ready (or the current one
+     * breaks): it moves the player to `url` through initializePlayer(), which then takes the stream
+     * opened here instead of opening it again.
+     */
+    private void startHandover(final String url, final String referer, final String subtitlesJson,
+                               final Runnable commit, final Runnable failed) {
+        AudioSync.Delay delay = new AudioSync.Delay(AudioSync.getOffsetMs(this));
+        ExoPlayer next = buildPlayer(buildMediaSourceFactory(buildDataSourceFactory(referer)), delay);
+        applyQualityCap(next);
+        next.setMediaItem(buildMediaItem(url, readSubtitles(subtitlesJson)), Math.max(0L, player.getCurrentPosition()));
+        next.setPlayWhenReady(false);
+        next.prepare();
+        handoverCommit = commit;
+        handover.start(new StreamHandover.Standby(next, delay, url), new StreamHandover.Host() {
+            @Override
+            public long positionMs() {
+                return player != null ? player.getCurrentPosition() : lastKnownPositionMs;
+            }
+
+            @Override
+            public boolean canSwap() {
+                // Off screen it waits, buffered: changing over there would hand the player to the
+                // earbuds and the lock screen again (see onStop).
+                return !userSeeking && (!activityStopped || inPip());
+            }
+
+            @Override
+            public void onStandbyReady() {
+                completeHandover();
+            }
+
+            @Override
+            public void onStandbyFailed(androidx.media3.common.PlaybackException error) {
+                handoverCommit = null;
+                // One bad caption file must not cost the viewer the whole stream.
+                String without = error != null ? withoutSubtitle(subtitlesJson, failedRequestUri(error)) : null;
+                if (without != null && player != null) {
+                    startHandover(url, referer, without, commit, failed);
+                    return;
+                }
+                failed.run();
+            }
+        });
+    }
+
+    private void completeHandover() {
+        Runnable commit = handoverCommit;
+        handoverCommit = null;
+        StreamHandover.Standby next = handover.take();
+        if (next == null) return;
+        handoverPlays = (player == null || player.getPlayWhenReady()) && !activityStopped;
+        // Picture enhancement has to be in place before a stream is opened, so with it on the new
+        // stream is opened once more here.
+        if (enhanceEffectsOn) next.player.release(); else adopted = next;
+        completingHandover = true;
+        swappedAt = android.os.SystemClock.elapsedRealtime();
+        try {
+            if (commit != null) commit.run();
+        } finally {
+            completingHandover = false;
+            if (adopted != null) adopted.player.release();
+            adopted = null;
+        }
+        switchNotice.hide();
+    }
+
+    private void cancelHandover() {
+        handover.cancel();
+        handoverCommit = null;
+        endAwaitedMode(false);
+        switchNotice.hide();
+    }
+
+    private void endAwaitedMode(boolean tellViewer) {
+        handler.removeCallbacks(awaitedModeTimeout);
+        String mode = awaitedMode;
+        awaitedMode = null;
+        if (mode != null) resolveToken++; // an answer after this is no longer wanted
+        if (mode != null && tellViewer) {
+            switchNotice.showResult(modeName(mode) + " isn't available right now. Staying on " + modeName(currentMode) + ".");
+            tellAppWhatPlays();
+        }
+    }
+
+    /** After a switch that did not happen: the app may already have taken the new stream for the one playing. */
+    private void tellAppWhatPlays() {
+        ExoPlayerPlugin.notifyNextEpisodeStarted(animeTitle, episodeNumber, currentMode, pendingVideoUrl);
+    }
+
+    /** A stream for the episode already playing (the other audio) opens behind it. False: load it the normal way. */
+    private boolean handOverTo(final Intent intent, String url, final Runnable committed, final Runnable retry) {
+        String mode = intent.getStringExtra("mode");
+        final String newMode = mode != null && !mode.isEmpty() ? mode : currentMode;
+        String title = intent.getStringExtra("title");
+        if (completingHandover || !canHandOver() || intent.getBooleanExtra("offline", false)
+                || !episodeNumbersMatch(intent.getStringExtra("episode"), episodeNumber)
+                || (title != null && !title.equals(animeTitle))
+                || !(newMode.equals(currentMode) || newMode.equals(awaitedMode))) return false;
+        String referer = intent.getStringExtra("referer");
+        // From here on the stream itself is what is waited for; StreamHandover has its own time limit.
+        handler.removeCallbacks(awaitedModeTimeout);
+        startHandover(url, referer == null || referer.isEmpty() ? "https://zokoanime.video/" : referer,
+                intent.getStringExtra("subtitles"), () -> {
+                    Intent now = new Intent(intent);
+                    // Where the viewer is by now, not where they were when they asked.
+                    now.putExtra("startPositionMs", player != null ? Math.max(0L, player.getCurrentPosition()) : lastKnownPositionMs);
+                    pendingResumeMs = -1;
+                    reportProgressNow();
+                    if (committed != null) committed.run();
+                    setIntent(now);
+                    loadFromIntent(now);
+                }, () -> {
+                    if (awaitedMode != null && retry != null) {
+                        retry.run();
+                    } else if (awaitedMode != null) {
+                        endAwaitedMode(true);
+                    } else {
+                        switchNotice.showResult("The other stream didn't start. Staying on this one.");
+                        tellAppWhatPlays();
+                    }
+                });
+        return true;
+    }
+
     private void requestModeSwitch() {
         String newMode = "sub".equals(currentMode) ? "dub" : "sub";
         long position = player != null ? Math.max(player.getCurrentPosition(), 0) : lastKnownPositionMs;
         final String episode = episodeNumber;
         final String title = animeTitle;
+        // The current audio plays on while the other one is fetched and opened.
+        if (canHandOver()) {
+            if (newMode.equals(awaitedMode)) return; // already on its way
+            cancelHandover();
+            awaitedMode = newMode;
+            switchNotice.show("Switching to " + modeName(newMode) + "…");
+            handler.postDelayed(awaitedModeTimeout, LOADING_WATCHDOG_MS + 5_000);
+            resolveNatively(episode, newMode, position, false, true,
+                    () -> ExoPlayerPlugin.notifyModeSwitchRequested(title, episode, newMode, position));
+            return;
+        }
         enterLoading(null, newMode);
         // Sub and dub are the same cut: carry on from here in the new audio.
         pendingResumeMs = position;
@@ -2629,8 +2821,18 @@ public class ExoPlayerActivity extends AppCompatActivity {
     // differ - see parseQualities().
     private void switchQuality(QualityOption option) {
         if (player == null || option.label.equals(currentQualityLabel)) return;
+        if (!completingHandover && canHandOver()) {
+            boolean appIsAsked = awaitedMode != null;
+            cancelHandover();
+            if (appIsAsked) tellAppWhatPlays(); // drops its lookup of the other audio
+            switchNotice.show("Switching to " + option.label + "…");
+            startHandover(option.url, pendingReferer, pendingSubtitlesJson,
+                    () -> switchQuality(option),
+                    () -> switchNotice.showResult(option.label + " didn't start. Quality unchanged."));
+            return;
+        }
         long resumePosition = Math.max(player.getCurrentPosition(), 0);
-        boolean wasPlaying = player.isPlaying();
+        boolean wasPlaying = player.getPlayWhenReady();
         currentQualityLabel = option.label;
         pendingVideoUrl = option.url;
         ExoPlayerPlugin.notifyQualitySelected(option.label);
@@ -2720,6 +2922,7 @@ public class ExoPlayerActivity extends AppCompatActivity {
     // A failed stream used to just hang on a black screen with an infinite
     // buffering spinner - show what happened and let the user retry or back out.
     private void showPlaybackError(String message) {
+        cancelHandover();
         handler.removeCallbacksAndMessages(null);
         textErrorMessage.setText(message);
         btnRetry.setText("Retry");
@@ -2760,24 +2963,25 @@ public class ExoPlayerActivity extends AppCompatActivity {
     // Removes the subtitle whose file is `uri` from the current stream's
     // list. False when `uri` isn't one of its subtitles.
     private boolean dropSubtitle(String uri) {
-        if (pendingSubtitlesJson == null || pendingSubtitlesJson.isEmpty()) return false;
+        String kept = withoutSubtitle(pendingSubtitlesJson, uri);
+        if (kept == null) return false;
+        pendingSubtitlesJson = kept;
+        return true;
+    }
+
+    // The subtitle list without the one whose file is `uri`; null when it isn't in there.
+    private static String withoutSubtitle(String subtitlesJson, String uri) {
+        if (uri == null || subtitlesJson == null || subtitlesJson.isEmpty()) return null;
         try {
-            JSONArray arr = new JSONArray(pendingSubtitlesJson);
+            JSONArray arr = new JSONArray(subtitlesJson);
             JSONArray kept = new JSONArray();
-            boolean removed = false;
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject obj = arr.getJSONObject(i);
-                if (uri.equals(obj.optString("src", ""))) {
-                    removed = true;
-                } else {
-                    kept.put(obj);
-                }
+                if (!uri.equals(obj.optString("src", ""))) kept.put(obj);
             }
-            if (!removed) return false;
-            pendingSubtitlesJson = kept.toString();
-            return true;
+            return kept.length() < arr.length() ? kept.toString() : null;
         } catch (Exception e) {
-            return false;
+            return null;
         }
     }
 
@@ -2826,10 +3030,10 @@ public class ExoPlayerActivity extends AppCompatActivity {
     // The Default Quality setting as a cap on adaptive streams. A stream whose renditions are all
     // taller still plays its smallest one (ExoPlayer's default), and a rendition picked in the
     // player's quality menu overrides the cap.
-    private void applyQualityCap() {
-        if (player == null || maxQualityHeight <= 0) return;
+    private void applyQualityCap(ExoPlayer target) {
+        if (maxQualityHeight <= 0) return;
         try {
-            player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+            target.setTrackSelectionParameters(target.getTrackSelectionParameters().buildUpon()
                     .setMaxVideoSize(Integer.MAX_VALUE, maxQualityHeight).build());
         } catch (Exception e) {
             Log.w(TAG, "Could not apply the quality cap", e);
@@ -2875,7 +3079,6 @@ public class ExoPlayerActivity extends AppCompatActivity {
         currentVideoTrackIndex = -1;
 
         subtitleReferer = referer;
-        DefaultHttpDataSource.Factory dataSourceFactory = buildDataSourceFactory(referer);
 
         java.util.List<MediaItem.SubtitleConfiguration> subtitleConfigs = parseSubtitles(subtitlesJson);
         autoSyncDubSubtitles();
@@ -2896,60 +3099,43 @@ public class ExoPlayerActivity extends AppCompatActivity {
         }
 
         MediaItem mediaItem = buildMediaItem(videoUrl, subtitleConfigs);
-        androidx.media3.datasource.DataSource.Factory sourceFactory = offlinePlayback
-                ? MediaDownloads.get(this).cacheDataSourceFactory(dataSourceFactory)
-                : dataSourceFactory;
-        DefaultMediaSourceFactory mediaSourceFactory = new DefaultMediaSourceFactory(sourceFactory)
-                .setLoadErrorHandlingPolicy(new DefaultLoadErrorHandlingPolicy(LOAD_RETRY_COUNT));
-
-        // Bigger read-ahead buffer than ExoPlayer's defaults - fewer visible
-        // stalls on the flaky/proxied CDNs this app streams from, at the
-        // cost of a little extra memory and a slightly slower initial join.
-        DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(MIN_BUFFER_MS, MAX_BUFFER_MS, BUFFER_FOR_PLAYBACK_MS, BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
-                .setBackBuffer(BACK_BUFFER_MS, true)
-                // A byte cap from the app's heap limit (BufferBudget): time alone let a 4K stream
-                // hold hundreds of MB. Size wins over time so the cap holds.
-                .setTargetBufferBytes(BufferBudget.targetBytes())
-                .setPrioritizeTimeOverSizeThresholds(false)
-                .build();
-
-        // Media audio focus (pause for calls, duck for notifications) and
-        // pause when headphones are unplugged instead of playing out loud.
-        AudioAttributes audioAttributes = new AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                .build();
+        DefaultMediaSourceFactory mediaSourceFactory = buildMediaSourceFactory(buildDataSourceFactory(referer));
 
         releasePreviewPlayer();
         clearPreviewFrames();
         previewMediaItem = mediaItem;
         previewSourceFactory = mediaSourceFactory;
 
-        androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection.Factory abr =
-                new androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection.Factory(
-                        ABR_MIN_UP_MS, ABR_MAX_DOWN_MS, ABR_RETAIN_MS, ABR_BANDWIDTH_FRACTION);
-        enhanceDelay = new AudioSync.Delay(AudioSync.getOffsetMs(this));
-        player = new ExoPlayer.Builder(this, AudioSync.factory(this, enhanceDelay))
-                .setMediaSourceFactory(mediaSourceFactory)
-                .setTrackSelector(new DefaultTrackSelector(this, abr))
-                .setLoadControl(loadControl)
-                .setBandwidthMeter(getBandwidthMeter(getApplicationContext()))
-                .setAudioAttributes(audioAttributes, true)
-                .setHandleAudioBecomingNoisy(true)
-                .build();
+        // Opened ahead by a handover: already buffered, only its place on screen is missing.
+        StreamHandover.Standby ready = adopted;
+        adopted = null;
+        if (ready != null && !ready.url.equals(videoUrl)) {
+            ready.player.release();
+            ready = null;
+        }
+        if (ready != null) {
+            enhanceDelay = ready.delay;
+            player = ready.player;
+        } else {
+            enhanceDelay = new AudioSync.Delay(AudioSync.getOffsetMs(this));
+            player = buildPlayer(mediaSourceFactory, enhanceDelay);
+        }
         playerView.setPlayer(player);
-        playerSession.attach(this, player);
+        if (!activityStopped || inPip()) playerSession.attach(this, player); // else onStart does
         applyVideoEffects();
-        applyQualityCap();
         player.setPlaybackSpeed(playbackSpeed);
-        // Start position goes in with the item: prepare() then seekTo()
-        // downloaded the opening segments first and threw them away.
-        player.setMediaItem(mediaItem, Math.max(0L, startPositionMs));
-        player.prepare();
-        player.setPlayWhenReady(playWhenReady);
+        if (ready != null) {
+            player.seekTo(Math.max(0L, startPositionMs));
+        } else {
+            applyQualityCap(player);
+            // Start position goes in with the item: prepare() then seekTo()
+            // downloaded the opening segments first and threw them away.
+            player.setMediaItem(mediaItem, Math.max(0L, startPositionMs));
+            player.prepare();
+        }
+        player.setPlayWhenReady(completingHandover ? handoverPlays : playWhenReady);
 
-        player.addListener(new Player.Listener() {
+        Player.Listener playerEvents = new Player.Listener() {
             @Override
             public void onIsPlayingChanged(boolean isPlaying) {
                 updateKeepScreenOn();
@@ -2969,7 +3155,13 @@ public class ExoPlayerActivity extends AppCompatActivity {
                 // mid-playback stall - showing a spinner for exactly that
                 // state (and nothing else) means a stall always reads as
                 // "still loading", never a frozen/broken player.
-                bufferingSpinner.setVisibility(state == Player.STATE_BUFFERING ? View.VISIBLE : View.GONE);
+                handler.removeCallbacks(lateSpinner);
+                if (state == Player.STATE_BUFFERING
+                        && android.os.SystemClock.elapsedRealtime() - swappedAt < SWAP_SETTLE_MS) {
+                    handler.postDelayed(lateSpinner, SWAP_SETTLE_MS);
+                } else {
+                    bufferingSpinner.setVisibility(state == Player.STATE_BUFFERING ? View.VISIBLE : View.GONE);
+                }
                 updateKeepScreenOn();
                 if (state == Player.STATE_ENDED) {
                     if (autoPlayNext && !postPlayDismissed && nextEpisodeNumber() != null) {
@@ -3016,6 +3208,24 @@ public class ExoPlayerActivity extends AppCompatActivity {
                 if (player != null) {
                     long position = player.getCurrentPosition();
                     if (position > 0) lastKnownPositionMs = position;
+                }
+                // Another stream is already opening: go over to it now rather than repair this one.
+                if (handover.active()) {
+                    completeHandover();
+                    return;
+                }
+                if (awaitedMode != null && !(isTransientError(error) && autoRetryCount < MAX_AUTO_RETRIES)) {
+                    // The other audio is on its way; wait for that one the normal way.
+                    final long resumeAt = lastKnownPositionMs;
+                    currentMode = awaitedMode;
+                    awaitedMode = null; // before the release below, which would call its lookup off
+                    handler.removeCallbacks(awaitedModeTimeout);
+                    releasePlayer();
+                    showLoadingState();
+                    lastKnownPositionMs = resumeAt;
+                    pendingResumeMs = resumeAt;
+                    pendingResumeEpisode = episodeNumber;
+                    return;
                 }
                 // A side-loaded subtitle file that fails (e.g. 404) is fatal
                 // to ExoPlayer, while a browser just ignores it - drop that
@@ -3068,14 +3278,61 @@ public class ExoPlayerActivity extends AppCompatActivity {
                 }
                 showPlaybackError(describePlaybackError(error));
             }
-        });
+        };
+        player.addListener(playerEvents);
+        if (ready != null) {
+            // It reported these before anyone here was listening.
+            playerEvents.onTracksChanged(player.getCurrentTracks());
+            playerEvents.onPlaybackStateChanged(player.getPlaybackState());
+        }
 
         // A quality switch calls this again on the same activity - avoid
         // stacking a second concurrent progress-update loop on top of the
         // still-running one.
         handler.removeCallbacks(progressTicker);
         handler.post(progressTicker);
-        showControls();
+        if (ready == null) showControls();
+    }
+
+    private DefaultMediaSourceFactory buildMediaSourceFactory(DefaultHttpDataSource.Factory dataSourceFactory) {
+        androidx.media3.datasource.DataSource.Factory sourceFactory = offlinePlayback
+                ? MediaDownloads.get(this).cacheDataSourceFactory(dataSourceFactory)
+                : dataSourceFactory;
+        return new DefaultMediaSourceFactory(sourceFactory)
+                .setLoadErrorHandlingPolicy(new DefaultLoadErrorHandlingPolicy(LOAD_RETRY_COUNT));
+    }
+
+    private ExoPlayer buildPlayer(DefaultMediaSourceFactory mediaSourceFactory, AudioSync.Delay delay) {
+        // Bigger read-ahead buffer than ExoPlayer's defaults - fewer visible
+        // stalls on the flaky/proxied CDNs this app streams from, at the
+        // cost of a little extra memory and a slightly slower initial join.
+        DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(MIN_BUFFER_MS, MAX_BUFFER_MS, BUFFER_FOR_PLAYBACK_MS, BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
+                .setBackBuffer(BACK_BUFFER_MS, true)
+                // A byte cap from the app's heap limit (BufferBudget): time alone let a 4K stream
+                // hold hundreds of MB. Size wins over time so the cap holds.
+                .setTargetBufferBytes(BufferBudget.targetBytes())
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build();
+
+        // Media audio focus (pause for calls, duck for notifications) and
+        // pause when headphones are unplugged instead of playing out loud.
+        AudioAttributes audioAttributes = new AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build();
+
+        androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection.Factory abr =
+                new androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection.Factory(
+                        ABR_MIN_UP_MS, ABR_MAX_DOWN_MS, ABR_RETAIN_MS, ABR_BANDWIDTH_FRACTION);
+        return new ExoPlayer.Builder(this, AudioSync.factory(this, delay))
+                .setMediaSourceFactory(mediaSourceFactory)
+                .setTrackSelector(new DefaultTrackSelector(this, abr))
+                .setLoadControl(loadControl)
+                .setBandwidthMeter(getBandwidthMeter(getApplicationContext()))
+                .setAudioAttributes(audioAttributes, true)
+                .setHandleAudioBecomingNoisy(true)
+                .build();
     }
 
     private DefaultHttpDataSource.Factory buildDataSourceFactory(String referer) {
@@ -3118,6 +3375,25 @@ public class ExoPlayerActivity extends AppCompatActivity {
             mediaItemBuilder.setSubtitleConfigurations(subtitleConfigs);
         }
         return mediaItemBuilder.build();
+    }
+
+    // The caption files of a stream that is not on screen yet: the captions menu, its files and the
+    // timing correction stay those of the stream playing.
+    private java.util.List<MediaItem.SubtitleConfiguration> readSubtitles(String subtitlesJson) {
+        java.util.List<String> labels = new java.util.ArrayList<>(subtitleLabels);
+        java.util.Map<String, String> urls = new java.util.HashMap<>(subtitleUrlByLabel);
+        String defaultLabel = defaultSubtitleLabel;
+        long offset = subtitleOffsetMs;
+        SubtitleSync sync = subtitleSync;
+        java.util.List<MediaItem.SubtitleConfiguration> configs = parseSubtitles(subtitlesJson);
+        subtitleLabels.clear();
+        subtitleLabels.addAll(labels);
+        subtitleUrlByLabel.clear();
+        subtitleUrlByLabel.putAll(urls);
+        defaultSubtitleLabel = defaultLabel;
+        subtitleOffsetMs = offset;
+        subtitleSync = sync;
+        return configs;
     }
 
     private java.util.List<MediaItem.SubtitleConfiguration> parseSubtitles(String subtitlesJson) {
@@ -3251,7 +3527,7 @@ public class ExoPlayerActivity extends AppCompatActivity {
         if (stallRecoveries == 1) {
             Log.w(TAG, "Playback stalled at " + player.getCurrentPosition() + "ms, rebuilding the player");
             retryPlayback();
-        } else {
+        } else if (awaitedMode == null && !handover.active()) { // else another stream is on its way already
             Log.w(TAG, "Playback stalled again, fetching a fresh stream link");
             final long resumeAt = Math.max(lastKnownPositionMs, player.getCurrentPosition());
             resolveNatively(episodeNumber, currentMode, resumeAt, true, false, this::retryPlayback);
@@ -3790,6 +4066,7 @@ public class ExoPlayerActivity extends AppCompatActivity {
             pipReceiver = null;
         }
         resolveToken++;
+        cancelHandover();
         releasePreviewPlayer();
         clearPreviewFrames();
         if (sprites != null) {

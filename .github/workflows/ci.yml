@@ -9,6 +9,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# These jobs only read the code.
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Typecheck, unit tests, build, browser checks

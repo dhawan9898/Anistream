@@ -6,6 +6,10 @@ on:
     - cron: '0 6 * * *'
   workflow_dispatch:
 
+# These jobs only read the code.
+permissions:
+  contents: read
+
 jobs:
   health-check:
     name: Check Providers Health

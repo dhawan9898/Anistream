@@ -78,6 +78,21 @@ await page.route('**/api-hianime/**', route => {
   return route.fulfill({ status: 404, body: '' });
 });
 
+// AniList knows Naruto, with one YouTube playlist and one service that opens outside the app.
+await page.route('https://graphql.anilist.co/**', route => {
+  const { query } = route.request().postDataJSON();
+  const media = { id: 20, format: 'TV', title: { english: 'Naruto' }, coverImage: { large: 'x' }, genres: [], externalLinks: [
+    { site: 'Crunchyroll', url: 'https://www.crunchyroll.com/x', type: 'STREAMING' },
+    { site: 'YouTube', url: 'https://www.youtube.com/playlist?list=PLaaaaaaaaaaaaaaaa', type: 'STREAMING', notes: 'Muse Asia' }] };
+  const data = query.includes('$search') ? { Page: { media: [media] } } : query.includes('externalLinks') ? { Media: media } : {};
+  return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }, body: JSON.stringify({ data }) });
+});
+await page.route(/www\.youtube\.com\/embed\//, r => r.fulfill({ status: 200, contentType: 'text/html', body: '<body style="background:#222">YouTube player</body>' }));
+await page.route(/www\.youtube\.com\/iframe_api/, r => r.fulfill({ status: 200, contentType: 'text/javascript', body: `
+  window.YT = { Player: function (el, o) { this.getCurrentTime = () => 600; this.getDuration = () => 1400; this.getPlaylistIndex = () => 2; this.pauseVideo = () => {};
+    this.loadPlaylist = p => { window.__ytLoaded = p; }; setTimeout(() => o.events.onReady({}), 0); } };
+  window.onYouTubeIframeAPIReady();` }));
+
 await mkdir('e2e-shots', { recursive: true });
 const results = [];
 async function step(name, fn) {
@@ -114,6 +129,22 @@ await step('opening a title shows its description and episodes', async () => {
   await page.getByText(/a story about naruto/i).first().waitFor({ timeout: 10000 });
   await page.getByText('Episode 1', { exact: false }).first().waitFor({ timeout: 10000 });
   await page.screenshot({ path: 'e2e-shots/detail.png' });
+});
+
+await step('an official YouTube playlist plays in YouTube\'s player and resumes at its episode', async () => {
+  const row = page.getByRole('region', { name: 'Watch officially' });
+  assert.equal(await row.getByRole('link', { name: /Crunchyroll/ }).getAttribute('href'), 'https://www.crunchyroll.com/x');
+  await row.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'e2e-shots/official.png' });
+  for (let visit = 0; visit < 2; visit++) {
+    await row.getByRole('button', { name: /YouTube/ }).click();
+    await page.locator('.yt-player iframe[src*="list=PLaaaaaaaaaaaaaaaa"]').waitFor();
+    if (visit === 1) await page.waitForFunction(() => window.__ytLoaded?.index === 2 && window.__ytLoaded?.startSeconds === 600);
+    await page.waitForTimeout(700);
+    await page.screenshot({ path: 'e2e-shots/youtube-player.png' });
+    await page.getByRole('button', { name: 'Close player' }).click();
+    await page.locator('.yt-player').waitFor({ state: 'detached' });
+  }
 });
 
 await step('saving to My List shows it in Library and survives a reload', async () => {
