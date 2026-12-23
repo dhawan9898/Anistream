@@ -101,3 +101,21 @@ test('turned off in Settings: nothing is sent, and what was waiting is discarded
   await flush();
   assert.deepEqual(sent[0].map(x => x.message), ['three']);
 });
+
+test('a server that never answers is given up on, and asked less and less often', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { store } = setup();
+  let asked = 0;
+  configureErrorReporter({
+    app: 'cinestream', url: 'https://project.supabase.test', anonKey: 'k'.repeat(40), version: '1', device: 'test',
+    fetchImpl: (() => { asked++; return new Promise(() => undefined); }) as unknown as typeof fetch,
+    storage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => { store.set(k, v); }, removeItem: k => { store.delete(k); } }
+  });
+  reportError('error', new Error('while away'));
+  for (let s = 0; s < 3600; s += 5) {
+    t.mock.timers.tick(5_000);
+    for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.ok(asked >= 2 && asked <= 9, `asked ${asked} times in an hour`);
+  assert.ok([...store.values()].some(v => v.includes('while away')), 'kept for later');
+});

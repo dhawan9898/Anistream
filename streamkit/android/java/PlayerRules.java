@@ -210,12 +210,56 @@ final class PlayerRules {
         return "Track " + (index + 1);
     }
 
+    /** The languages a name like "720p | Telugu" or "Hindi + English" mentions, as display names. */
+    static java.util.List<String> languagesNamed(String text) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        Matcher m = Pattern.compile("[a-z]+").matcher(text == null ? "" : text.toLowerCase(Locale.US));
+        while (m.find()) {
+            for (String[] l : LANGUAGES) {
+                String name = Character.toUpperCase(l[0].charAt(0)) + l[0].substring(1);
+                if (m.group().equals(l[0]) && !out.contains(name)) out.add(name);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * What to call a stream's only audio track, and a note to go with it (null when there is none).
+     * `said` is what the source calls the stream's language. A lone track's language code is often a
+     * default the encoder left ("hin" on a file listed as Telugu) and nothing in the file shows it, so
+     * when the two differ neither is stated as the language: the track gets a plain name, and the note
+     * says who claims what.
+     */
+    static String[] loneTrack(String label, String code, java.util.List<String> said) {
+        String key = trackLanguage(label, code);
+        String name = audioTrackLabel(label, code, 0);
+        if (said == null || said.isEmpty() || (key != null && said.contains(name))) return new String[]{name, null};
+        String claim = "The source says " + String.join(" and ", said);
+        if (key == null) return new String[]{name, claim};
+        return new String[]{"Track 1", claim + ", the file says " + name};
+    }
+
+    /**
+     * A quality's name without its language ("720p | Telugu" -> "720p"), when every quality on offer
+     * names the same one: it is no choice there, and the Audio line says what is known about it.
+     * Qualities in different languages keep their full names.
+     */
+    static String qualityName(String label, java.util.Collection<String> all) {
+        java.util.List<String> languages = languagesNamed(label);
+        if (languages.isEmpty()) return label;
+        for (String other : all) if (!languagesNamed(other).equals(languages)) return label;
+        String bare = label;
+        for (String language : languages) bare = bare.replaceAll("(?i)\\b" + language + "\\b", "");
+        bare = bare.replaceAll("[\\s|+/,&()\\[\\]-]+$", "").replaceAll("^[\\s|+/,&()\\[\\]-]+", "");
+        return bare.isEmpty() ? label : bare;
+    }
+
     /**
      * What the playing stream really carries, for the Quality panel's "Stream details": the
      * renditions (tallest first) and audio tracks the player found, so a source that sends a single
      * quality or a single language says so instead of the menus looking broken.
      */
-    static String streamSummary(java.util.Collection<Integer> heights, java.util.List<String> audioLabels, String source) {
+    static String streamSummary(java.util.Collection<Integer> heights, java.util.List<String> audioLabels, String audioNote, String source) {
         java.util.TreeSet<Integer> h = new java.util.TreeSet<>(java.util.Collections.reverseOrder());
         if (heights != null) for (Integer x : heights) if (x != null && x > 0) h.add(x);
         StringBuilder b = new StringBuilder();
@@ -230,6 +274,7 @@ final class PlayerRules {
         b.append("\n");
         int n = audioLabels == null ? 0 : audioLabels.size();
         if (n == 0) b.append("Audio: no track reported yet");
+        else if (n == 1 && audioNote != null) b.append("Audio: one track only. ").append(audioNote);
         else if (n == 1) b.append("Audio: one track only (").append(audioLabels.get(0)).append(")");
         else b.append("Audio: ").append(n).append(" tracks (").append(String.join(", ", audioLabels)).append(")");
         if (source != null && !source.isEmpty()) b.append("\nSource: ").append(source);

@@ -110,7 +110,7 @@ final class PlayerMenus {
             }
         } else if (!p.qualityOptions.isEmpty()) {
             for (PlayerScreen.QualityOption option : p.qualityOptions) {
-                rows.add(OptionSheet.Row.choice(option.label, option.label.equals(p.currentQualityLabel), () -> p.switchQuality(option)));
+                rows.add(OptionSheet.Row.choice(p.qualityName(option.label), option.label.equals(p.currentQualityLabel), () -> p.switchQuality(option)));
             }
         } else {
             String only = p.currentQualityLabel != null && !p.currentQualityLabel.isEmpty() ? p.currentQualityLabel : "Auto";

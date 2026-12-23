@@ -8,7 +8,7 @@ Anime app: React 19 + TypeScript + Vite in a Capacitor 8 Android shell, with a n
 
 ## Watch out
 
-- **Merging to `main` publishes a beta** (a GitHub pre-release), unless every changed file is `.md`. The app does not offer betas; testers install the APK from the Releases page. The "Promote release to stable" workflow sends one to every user. Pushing a `v*` tag publishes straight to every user.
+- **Merging to `main` publishes nothing.** It builds a signed APK to test (a run of "Build AniStream APK"; run it by hand with `release_tag` empty to build another branch). The "Release to everyone" workflow then sends that exact file to every user. Pushing a `v*` tag, or running the build with `release_tag`, publishes straight to every user.
 - `streamkit/` is shared. Make the same change in CineStream's copy, in its own pull request. After changes under `streamkit/android/`, run `npm run sync-native`.
 - Files that `sync-native` copies into `android/` are generated from `streamkit/android/`. Edit them there. The rest of `android/` is committed and edited in place.
 - Change the version with `node scripts/set-version.mjs`, never by hand: Android refuses an update whose `versionCode` goes down.

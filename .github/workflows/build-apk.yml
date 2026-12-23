@@ -1,13 +1,11 @@
 name: Build AniStream APK
 
-# Every push to main builds a signed release APK and publishes it as the next
-# v<major>.<minor> BETA (a GitHub pre-release: v10.1, v10.2, ...). The app only
-# looks at the latest stable release, so nobody is offered a beta; install it
-# from the Releases page. Promote a beta to every user with the "Promote release
-# to stable" workflow (promote-release.yml). A pushed tag, or a manual run with
-# release_tag, still publishes a stable release. The base version lives in
-# package.json / build.gradle; CI never commits, it stamps the number into
-# the build workspace only (see the "Work out the version" step).
+# Every push to main, and every manual run without release_tag, builds and signs the next
+# v<major>.<minor> and keeps the APK with the run for 30 days. Nothing is published: install that
+# file to test it, then send it to everyone with the "Release to everyone" workflow
+# (promote-release.yml). A pushed tag, or a manual run with release_tag, publishes to every user at
+# once. The base version lives in package.json / build.gradle; CI never commits, it stamps the
+# number into the build workspace only (see the "Work out the version" step).
 on:
   push:
     branches: [ main, master ]
@@ -73,9 +71,9 @@ jobs:
       #   - manual run with release_tag   -> that version, released under the tag
       #   - push to main                  -> next free minor after the highest
       #                                      existing vMAJOR.* tag (never below
-      #                                      the base version in package.json),
-      #                                      released as that new tag, as a beta
-      #   - manual run, no release_tag    -> build only (version as for main)
+      #                                      the base version in package.json);
+      #                                      build only
+      #   - manual run, no release_tag    -> the same, for any branch
       - name: Work out the version
         id: version
         env:
@@ -91,7 +89,6 @@ jobs:
 
           TAG=""
           RELEASE=false
-          BETA=false
           if [[ "$REF" == refs/tags/* ]]; then
             TAG="$REF_NAME"; RELEASE=true
           elif [[ "$EVENT" == "workflow_dispatch" && -n "$INPUT_TAG" ]]; then
@@ -107,7 +104,6 @@ jobs:
             (( NEXT < BASE_MINOR )) && NEXT=$BASE_MINOR
             VERSION="${MAJOR}.${NEXT}"
             TAG="v${VERSION}"
-            if [[ "$EVENT" == "push" ]]; then RELEASE=true; BETA=true; fi
           fi
 
           node scripts/set-version.mjs "$VERSION"
@@ -115,9 +111,8 @@ jobs:
             echo "version=$VERSION"
             echo "tag=$TAG"
             echo "release=$RELEASE"
-            echo "beta=$BETA"
           } >> "$GITHUB_OUTPUT"
-          echo "Building AniStream $VERSION (tag $TAG, release=$RELEASE, beta=$BETA)"
+          echo "Building AniStream $VERSION (tag $TAG, release=$RELEASE)"
 
       - name: Check Version
         run: npm run check-version
@@ -203,8 +198,7 @@ jobs:
 
       # A manual run republishing an existing tag (e.g. rebuilding v10.4)
       # replaces that release and its tag, so the tag always points at the
-      # commit this APK was built from. Tag pushes and pushes to main never
-      # replace anything.
+      # commit this APK was built from. Tag pushes never replace anything.
       - name: Replace Existing Release (manual runs only)
         if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
         env:
@@ -220,23 +214,17 @@ jobs:
         env:
           TAG: ${{ steps.version.outputs.tag }}
           VERSION: ${{ steps.version.outputs.version }}
-          BETA: ${{ steps.version.outputs.beta }}
         run: |
           PREV=$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+$' | grep -vx "$TAG" | head -1 || true)
           {
             echo "Android anime streaming app (powered by ani-cli). Download **AniStream-v${VERSION}.apk** below and install it on Android 8.0 or later. It updates earlier versions in place and keeps your history and My List."
             echo
-            if [[ "$BETA" == "true" ]]; then
-              echo "This is a beta. The app does not offer it as an update; everyone gets it once it is promoted to stable."
-              echo
-            fi
             echo "## What's changed"
             echo
             git log --no-merges --format='### %s%n%n%b' "${PREV:+$PREV..}HEAD" | grep -vE '^(Co-Authored-By|Claude-Session):' | cat -s
           } > release-notes.md
 
-      # Tags created here with GITHUB_TOKEN do not start another workflow run,
-      # so publishing from a push to main cannot loop.
+      # Tags created here with GITHUB_TOKEN do not start another workflow run.
       - name: Create GitHub Release
         if: steps.version.outputs.release == 'true'
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
@@ -247,8 +235,7 @@ jobs:
           # the commit that was actually built.
           target_commitish: ${{ github.sha }}
           name: AniStream ${{ steps.version.outputs.tag }}
-          prerelease: ${{ steps.version.outputs.beta == 'true' }}
-          make_latest: ${{ steps.version.outputs.beta != 'true' }}
+          make_latest: true
           body_path: release-notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
