@@ -60,6 +60,7 @@ export const AccountAvatarButton: React.FC<{ size?: number; className?: string }
           ref={dialogRef}
           role="dialog"
           aria-modal="true"
+          data-modal-root="true"
           style={{
             position: 'fixed',
             inset: 0,
