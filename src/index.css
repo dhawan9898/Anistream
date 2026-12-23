@@ -626,8 +626,8 @@ p { text-wrap: pretty; }
 .detail-official { margin: 4px 0 18px; }
 .detail-official h2 { font-size: 15px; font-weight: 700; color: var(--text-primary); margin-bottom: 8px; }
 .detail-official > div { display: flex; gap: 8px; overflow-x: auto; padding: 3px; margin: -3px; scrollbar-width: none; }
-.detail-official button,
-.detail-official a {
+.detail-official > div > button,
+.detail-official > div > a {
   flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 14px;
   border: none; border-radius: var(--radius-md); background: var(--bg-surface-hover);
   color: var(--text-primary); font: inherit; font-size: 13px; font-weight: 700; text-align: left; text-decoration: none;

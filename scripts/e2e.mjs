@@ -87,6 +87,16 @@ await page.route('https://graphql.anilist.co/**', route => {
   const data = query.includes('$search') ? { Page: { media: [media] } } : query.includes('externalLinks') ? { Media: media } : {};
   return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }, body: JSON.stringify({ data }) });
 });
+// TMDB (asked only when the build has a key) knows one free service in every country, and Crunchyroll again.
+let askedTmdb = false;
+await page.route('https://api.themoviedb.org/**', route => {
+  const { pathname } = new URL(route.request().url());
+  const region = { link: 'https://www.themoviedb.org/tv/46260/watch', ads: [{ provider_name: 'Tubi TV' }], flatrate: [{ provider_name: 'Crunchyroll' }] };
+  const body = pathname.startsWith('/3/search/') ? { results: [{ id: 46260, name: 'Naruto', genre_ids: [16] }] }
+    : pathname.endsWith('/watch/providers') ? { results: { US: region, IN: region } } : { results: [] };
+  if (pathname.endsWith('/watch/providers')) askedTmdb = true;
+  return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) });
+});
 await page.route(/www\.youtube\.com\/embed\//, r => r.fulfill({ status: 200, contentType: 'text/html', body: '<body style="background:#222">YouTube player</body>' }));
 await page.route(/www\.youtube\.com\/iframe_api/, r => r.fulfill({ status: 200, contentType: 'text/javascript', body: `
   window.YT = { Player: function (el, o) { this.getCurrentTime = () => 600; this.getDuration = () => 1400; this.getPlaylistIndex = () => 2; this.pauseVideo = () => {};
@@ -134,6 +144,10 @@ await step('opening a title shows its description and episodes', async () => {
 await step('an official YouTube playlist plays in YouTube\'s player and resumes at its episode', async () => {
   const row = page.getByRole('region', { name: 'Watch officially' });
   assert.equal(await row.getByRole('link', { name: /Crunchyroll/ }).getAttribute('href'), 'https://www.crunchyroll.com/x');
+  if (askedTmdb) {
+    assert.equal(await row.getByRole('link', { name: /Tubi TV.*Free with ads/ }).getAttribute('href'), 'https://www.themoviedb.org/tv/46260/watch');
+    assert.equal(await row.getByRole('link', { name: /Crunchyroll/ }).count(), 1);
+  } else console.log('note  no TMDB key in this build: official services by country not checked');
   await row.scrollIntoViewIfNeeded();
   await page.screenshot({ path: 'e2e-shots/official.png' });
   for (let visit = 0; visit < 2; visit++) {

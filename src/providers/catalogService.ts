@@ -371,6 +371,11 @@ export async function resolveAnime(anime: AnimeItem): Promise<AnimeItem> {
   try {
     const resolved = await resolveFromSite(anime);
     writePersistedJson(`resolved:${anime.id}`, resolved);
+    // The site's entry is this AniList entry, so its details need no search.
+    const own = /^al-(\d+)$/.exec(anime.id)?.[1];
+    if (own && [anime.title, ...(anime.altTitles ?? [])].some(t => normalizeTitle(t) === normalizeTitle(resolved.title))) {
+      saveMatch(resolved.id, { id: Number(own), close: true });
+    }
     return resolved;
   } catch (err) {
     // Offline (or the site is down): the match found on an earlier visit.
@@ -580,18 +585,36 @@ function goodRecommendations(media: AniListMedia | null | undefined): AnimeItem[
 // this many, the franchise's root entry's recommendations are added.
 const MIN_OWN_RECOMMENDATIONS = 8;
 
-// null: AniList has no such title. undefined: it could not be asked (offline, rate limited).
-async function loadAniListInfo(anime: AnimeItem): Promise<AniListInfo | null | undefined> {
-  try {
-    // 1. Find the entry: AniList's search is fuzzy, so look at the top few
-    //    results and take the best title match - never an unrelated one.
+/** The AniList entry of a title, with its official links when they came along. */
+interface AniListMatch { id: number; close: boolean; official?: OfficialSource[] }
+const LINKS_FIELD = 'externalLinks { url site type language notes isDisabled }';
+const MATCH_FRESH_MS = 14 * 24 * 60 * 60 * 1000;
+const matchCache = new Map<string, Promise<AniListMatch | null>>();
+
+function saveMatch(animeId: string, match: AniListMatch): void {
+  // A loose match is looked for again: AniList may have the right entry by then.
+  if (!match.close) return;
+  writePersistedJson(`anilist:${animeId}`, match);
+  matchCache.set(animeId, Promise.resolve(match));
+}
+
+/** Finds a title's entry once: a search costs one of the few requests AniList allows a minute. */
+function findAniListEntry(anime: AnimeItem): Promise<AniListMatch | null> {
+  const hit = matchCache.get(anime.id);
+  if (hit) return hit;
+  const pending = (async (): Promise<AniListMatch | null> => {
+    const saved = await readPersistedJson<AniListMatch>(`anilist:${anime.id}`);
+    if (saved && Date.now() - saved.savedAt < MATCH_FRESH_MS) return saved.value;
+    const own = /^al-(\d+)$/.exec(anime.id)?.[1];
+    if (own) return { id: Number(own), close: true };
+    // AniList's search is fuzzy, so look at the top few results and take the best title match - never
+    // an unrelated one.
     const found = await anilist(`query ($search: String) {
-      Page(perPage: 6) { media(search: $search, type: ANIME, sort: SEARCH_MATCH) { id synonyms title { romaji english } } }
+      Page(perPage: 6) { media(search: $search, type: ANIME, sort: SEARCH_MATCH) { id synonyms title { romaji english } ${LINKS_FIELD} } }
     }`, { search: anime.title });
-    const candidates: AniListMedia[] = found?.Page?.media || [];
     let best: AniListMedia | null = null;
     let bestScore = 0;
-    for (const m of candidates) {
+    for (const m of found?.Page?.media ?? []) {
       const score = matchScore(m, anime.title);
       if (score > bestScore) {
         best = m;
@@ -602,6 +625,33 @@ async function loadAniListInfo(anime: AnimeItem): Promise<AniListInfo | null | u
       console.warn(`[catalogService] No AniList entry matches "${anime.title}"`);
       return null;
     }
+    const match = { id: best.id, close: bestScore >= 2, official: bestScore >= 2 ? officialSourcesFrom(best.externalLinks) : [] };
+    saveMatch(anime.id, match);
+    return match;
+  })();
+  matchCache.set(anime.id, pending);
+  trimOldest(matchCache, 300);
+  pending.catch(() => { if (matchCache.get(anime.id) === pending) matchCache.delete(anime.id); });
+  return pending;
+}
+
+/** Official links alone, ahead of the full details, which wait for the site and several more requests. */
+export async function getOfficialSources(anime: AnimeItem): Promise<OfficialSource[]> {
+  const match = await findAniListEntry(anime);
+  if (!match) return [];
+  if (match.official) return match.official;
+  const data = await anilist(`query ($id: Int) { Media(id: $id, type: ANIME) { id ${LINKS_FIELD} } }`, { id: match.id });
+  const official = officialSourcesFrom(data?.Media?.externalLinks);
+  saveMatch(anime.id, { ...match, official });
+  return official;
+}
+
+// null: AniList has no such title. undefined: it could not be asked (offline, rate limited).
+async function loadAniListInfo(anime: AnimeItem): Promise<AniListInfo | null | undefined> {
+  try {
+    // 1. Find the entry.
+    const match = await findAniListEntry(anime);
+    if (!match) return null;
 
     // 2. Full details for that exact entry.
     const data = await anilist(`query ($id: Int) {
@@ -609,11 +659,13 @@ async function loadAniListInfo(anime: AnimeItem): Promise<AniListInfo | null | u
         ${MEDIA_FIELDS}
         relations { edges { relationType node { id type ${MEDIA_FIELDS} } } }
         ${REC_FIELDS}
-        externalLinks { url site type language notes isDisabled }
+        ${LINKS_FIELD}
       }
-    }`, { id: best.id });
+    }`, { id: match.id });
     const media = data?.Media;
     if (!media) return null;
+    const official = match.close ? officialSourcesFrom(media.externalLinks) : [];
+    saveMatch(anime.id, { ...match, official });
 
     const dateKey = (m: AniListMedia | null | undefined): number | undefined =>
       (m?.startDate?.year ? m.startDate.year * 12 + (m.startDate.month || 1) : undefined);
@@ -649,7 +701,7 @@ async function loadAniListInfo(anime: AnimeItem): Promise<AniListInfo | null | u
       recommendations,
       order,
       selfOrder: dateKey(media),
-      official: bestScore >= 2 ? officialSourcesFrom(media.externalLinks) : [],
+      official,
       self: media
     };
   } catch (err) {
