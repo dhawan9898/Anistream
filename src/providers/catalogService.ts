@@ -188,39 +188,6 @@ export async function getUpcomingAnime(genreName?: string): Promise<UpcomingAnim
   pending.then(list => { if (list.length === 0) upcomingCache.delete(key); }, () => upcomingCache.delete(key));
   return pending;
 }
-const YOUTUBE_KEY = 'youtube-series1';
-let youTubeSeries: Promise<AnimeItem[]> | null = null;
-
-/**
- * Popular series whose licensor streams them free on YouTube (Muse, Ani-One and others): Home's row.
- * No key is needed: AniList lists the links. Kept for a few hours, and used as it is when offline.
- */
-export function getYouTubeSeries(): Promise<AnimeItem[]> {
-  youTubeSeries ??= (async () => {
-    const saved = await readPersistedJson<AnimeItem[]>(YOUTUBE_KEY);
-    if (saved && (isOffline() || Date.now() - saved.savedAt < SAVED_FRESH_MS)) return saved.value;
-    try {
-      const pages = await Promise.all([1, 2].map(page => anilist(`query ($page: Int) {
-        Page(page: $page, perPage: 50) {
-          media(type: ANIME, sort: TRENDING_DESC, isAdult: false, licensedBy: "YouTube") { ${MEDIA_FIELDS} externalLinks { url site type language notes isDisabled } }
-        }
-      }`, { page })));
-      const list = dedupe(pages.flatMap(d => d?.Page?.media ?? []).flatMap(m => {
-        const anime = officialSourcesFrom(m.externalLinks).some(s => s.youTube) ? anilistToAnime(m) : null;
-        return anime ? [anime] : [];
-      })).slice(0, 24);
-      if (list.length) writePersistedJson(YOUTUBE_KEY, list);
-      return list;
-    } catch (err) {
-      if (saved) return saved.value;
-      throw err;
-    }
-  })();
-  const pending = youTubeSeries;
-  pending.then(list => { if (!list.length) youTubeSeries = null; }, () => { youTubeSeries = null; });
-  return pending;
-}
-
 const upcomingCache = new Map<string, Promise<UpcomingAnime[]>>();
 
 // AniList splits hianime's genres into real genres and tags.

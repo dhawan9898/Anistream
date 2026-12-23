@@ -1,11 +1,26 @@
 /* YouTube's own player, for uploads by official channels (ui/YouTubePlayer.tsx). Nothing may overlap the frame. */
-.yt-player { position: fixed; inset: 0; z-index: 1000; background: #000; display: flex; flex-direction: column; padding: var(--safe-top) 0 env(safe-area-inset-bottom); }
+.yt-player { position: fixed; inset: 0; z-index: 1000; background: #000; display: flex; flex-direction: column; padding: var(--safe-top) 0 env(safe-area-inset-bottom); animation: yt-fade 200ms ease-out both; }
 .yt-player-bar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; }
 .yt-player-heading { flex: 1; min-width: 0; }
 .yt-player-heading h3 { font-size: 15px; font-weight: 700; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .yt-player-heading span { font-size: 12px; color: rgba(255, 255, 255, 0.65); }
-.yt-player-close { width: 36px; height: 36px; border-radius: 50%; border: none; background: rgba(255, 255, 255, 0.12); color: #fff; display: flex; align-items: center; justify-content: center; }
-.yt-player-frame { flex: 1; width: 100%; min-height: 200px; border: none; }
-.yt-player-error { flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; color: #fff; font-size: 14px; }
-.yt-player-links { display: flex; justify-content: center; gap: 20px; padding: 10px 16px; }
-.yt-player-links a { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: rgba(255, 255, 255, 0.75); text-decoration: none; }
+.yt-player-close { width: 40px; height: 40px; flex: none; border-radius: 50%; border: none; background: rgba(255, 255, 255, 0.12); color: #fff; display: flex; align-items: center; justify-content: center; }
+.yt-player-frame { flex: 1; width: 100%; min-width: 0; min-height: 200px; border: none; animation: yt-rise 420ms cubic-bezier(0.2, 0.8, 0.2, 1) 260ms both; }
+.yt-player-error { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; text-align: center; color: #fff; font-size: 14px; }
+.yt-player-error a { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: rgba(255, 255, 255, 0.75); text-decoration: none; }
+
+/* On its side: the video takes the full height, and the close button stands beside it, in the black strip a phone has there anyway. */
+@media (orientation: landscape) {
+  .yt-player { flex-direction: row; padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+  .yt-player-bar { flex: none; align-items: flex-start; width: 56px; padding: 12px 8px; }
+  .yt-player-heading { display: none; }
+}
+/* Wide enough to keep the video in the middle without making it smaller. */
+@media (orientation: landscape) and (min-aspect-ratio: 2/1) {
+  .yt-player { padding-right: max(56px, env(safe-area-inset-right)); }
+}
+
+.yt-player.dark > *, .yt-player.leaving > * { animation: none; opacity: 0; transition: opacity 160ms ease-in; }
+.yt-player.leaving { animation: none; opacity: 0; transition: opacity 200ms ease-out; }
+@keyframes yt-fade { from { opacity: 0; } }
+@keyframes yt-rise { from { opacity: 0; transform: scale(0.96); } }
