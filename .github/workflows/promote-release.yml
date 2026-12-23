@@ -1,66 +1,74 @@
-name: Promote release to stable
+name: Release to everyone
 
-# Turns a beta (pre-release) into the stable release that every phone is offered.
-# Actions > "Promote release to stable" > Run workflow. Leave the tag empty to promote the newest beta.
+# Publishes a finished build as the stable release that every phone is offered. It takes the signed
+# file of a "Build AniStream APK" run as it is, without building again, so what was tested is what
+# people get. Nothing is published before this runs.
+# Actions > "Release to everyone" > Run workflow. Leave the run empty for the newest build of main.
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: 'Beta to promote, e.g. v11.26 (empty: the newest beta)'
+      run_id:
+        description: 'Build run to release: the number after /actions/runs/ in its address (empty: the newest build of main)'
         required: false
         default: ''
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
-  group: build-apk-refs/heads/main
+  group: release-to-everyone
   cancel-in-progress: false
 
 jobs:
-  promote:
-    name: Promote
+  release:
+    name: Release
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: main
           fetch-depth: 0
 
-      - name: Promote and rewrite the notes
+      - name: Publish the tested file
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          INPUT_TAG: ${{ inputs.tag }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.run_id }}
         run: |
           set -euo pipefail
-          REPO="${GITHUB_REPOSITORY}"
-          RELEASES=$(gh api "repos/${REPO}/releases?per_page=100")
-          TAG="${INPUT_TAG}"
-          if [ -z "$TAG" ]; then
-            TAG=$(echo "$RELEASES" | jq -r '[.[] | select(.prerelease and (.draft | not))] | sort_by(.created_at) | last | .tag_name // empty')
-          fi
-          if [ -z "$TAG" ]; then
-            echo "::error::No beta release to promote."
-            exit 1
-          fi
-          IS_PRE=$(echo "$RELEASES" | jq -r --arg t "$TAG" '.[] | select(.tag_name == $t) | .prerelease')
-          if [ "$IS_PRE" != "true" ]; then
-            echo "::error::${TAG} is not a beta (pre-release), or does not exist."
-            exit 1
-          fi
-          VERSION="${TAG#v}"
+          fail() { echo "::error::$1"; exit 1; }
 
-          # Stable phones skip the betas in between, so the notes list everything since the last stable.
-          PREV=$(gh api "repos/${REPO}/releases/latest" --jq .tag_name 2>/dev/null || true)
-          CHANGES=$(git log --no-merges --format='#### %s%n%n%b' "${PREV:+$PREV..}${TAG}" | grep -vE '^(Co-Authored-By|Claude-Session):' | cat -s)
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID=$(gh api "repos/${GH_REPO}/actions/workflows/build-apk.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
+          fi
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || fail "No build run to release."
+          RUN=$(gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}")
+          [ "$(jq -r .path <<<"$RUN" | cut -d@ -f1)" = ".github/workflows/build-apk.yml" ] || fail "Run ${RUN_ID} is not a build of the app."
+          [ "$(jq -r .conclusion <<<"$RUN")" = "success" ] || fail "Run ${RUN_ID} did not succeed."
+          SHA=$(jq -r .head_sha <<<"$RUN")
+          git merge-base --is-ancestor "$SHA" HEAD || fail "Commit ${SHA::7} is not in main. Merge it first."
+
+          gh run download "$RUN_ID" --pattern 'AniStream-v*-APK' --dir build-output
+          APK=$(find build-output -name 'AniStream-v*.apk')
+          [ -f "$APK" ] || fail "Run ${RUN_ID} has no single APK (they are kept for 30 days)."
+          VERSION=$(basename "$APK" .apk); VERSION=${VERSION#AniStream-v}
+          TAG="v${VERSION}"
+          if git rev-parse -q --verify "refs/tags/${TAG}" > /dev/null; then fail "${TAG} was already released."; fi
+          PREV=$(gh api "repos/${GH_REPO}/releases/latest" --jq .tag_name)
+          [ "$(printf '%s\n' "$PREV" "$TAG" | sort -V | tail -1)" = "$TAG" ] || fail "${TAG} is older than ${PREV}, so phones would refuse it."
+
+          # Everything since the last release that people got.
+          CHANGES=$(git log --no-merges --format='#### %s%n%n%b' "${PREV}..${SHA}" | grep -vE '^(Co-Authored-By|Claude-Session):' | cat -s || true)
           {
-            echo "## AniStream v${VERSION}"
+            echo "## AniStream ${TAG}"
             echo
-            echo "### What's changed${PREV:+ since ${PREV}}"
+            echo "### What's changed since ${PREV}"
             echo "${CHANGES:-Fixes and improvements.}"
             echo
             echo "### Install"
-            echo "Download **AniStream-v${VERSION}.apk** below. It updates the previous version in place and keeps your history and My List. Requires Android 8.0 or later."
+            echo "Download **AniStream-${TAG}.apk** below. It updates the previous version in place and keeps your history and My List. Requires Android 8.0 or later."
           } > release-notes.md
 
-          gh release edit "$TAG" --prerelease=false --latest --notes-file release-notes.md
-          echo "Promoted ${TAG} to stable (previous stable: ${PREV:-none})." >> "$GITHUB_STEP_SUMMARY"
+          gh release create "$TAG" "$APK" --target "$SHA" --title "AniStream ${TAG}" --notes-file release-notes.md --latest
+          echo "Released ${TAG} from run ${RUN_ID} (before it: ${PREV})." >> "$GITHUB_STEP_SUMMARY"
