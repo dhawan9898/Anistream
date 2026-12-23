@@ -673,3 +673,10 @@ p { text-wrap: pretty; }
 .whats-new-list li::marker { color: var(--accent-primary); }
 .whats-new-more { list-style: none; margin-left: -18px; font-style: italic; }
 .whats-new-empty { padding: 0; }
+
+/* Comfortable to touch: at least 44px (rail arrows already have a larger hit area). */
+.home-bar .home-bar-actions .btn-ghost, .screen-bar .btn-ghost.round, .chip,
+[aria-label="Search suggestions"] > button, button.glass-pill { min-height: 44px; }
+.screen-bar .btn-ghost.round { min-width: 44px; }
+.search-field .search-input { align-self: stretch; }
+.search-field > button[aria-label="Clear search"] { min-width: 44px; min-height: 44px; margin-right: -12px; }
