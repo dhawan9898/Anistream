@@ -24,6 +24,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -37,6 +38,7 @@ import org.json.JSONObject;
 public class DownloadsPlugin extends Plugin {
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private static final AtomicBoolean updating = new AtomicBoolean(false);
     private MediaDownloads downloads;
     private final MediaDownloads.Listener listener = (id, state, percent, bytes) -> {
         JSObject e = new JSObject();
@@ -51,8 +53,8 @@ public class DownloadsPlugin extends Plugin {
     public void load() {
         downloads = MediaDownloads.get(getContext());
         downloads.addListener(listener);
-        // Older versions downloaded updates themselves and left the file behind.
-        io.execute(() -> new File(getContext().getCacheDir(), "update.apk").delete());
+        // Not while an update downloads: this also runs when the screen is rebuilt.
+        if (!updating.get()) io.execute(() -> AppUpdater.deleteLeftover(getContext()));
     }
 
     @Override
@@ -215,25 +217,42 @@ public class DownloadsPlugin extends Plugin {
             f.delete();
     }
 
-    /** Updates are only ever fetched from this project's GitHub releases, over https. */
-    private static boolean isReleaseUrl(String url) {
-        try {
-            java.net.URI uri = java.net.URI.create(url);
-            return "https".equalsIgnoreCase(uri.getScheme()) && "github.com".equalsIgnoreCase(uri.getHost())
-                    && uri.getPath() != null && uri.getPath().startsWith("/dhawan9898/");
-        } catch (Exception e) {
-            return false;
+    /**
+     * installUpdate({ url, expectedSize? }): downloads the release APK, checks it (see AppUpdater) and opens
+     * Android's installer. Reports "updateProgress" { percent } while it downloads.
+     */
+    @PluginMethod
+    public void installUpdate(PluginCall call) {
+        final String url = call.getString("url", "");
+        // optLong: a size below 2^31 arrives as an Integer, for which call.getLong answers null.
+        final long expectedSize = call.getData().optLong("expectedSize", -1);
+        if (!updating.compareAndSet(false, true)) {
+            call.reject("The update is already downloading.");
+            return;
         }
+        // Its own thread: a slow download must not hold up saving captions on `io`.
+        new Thread(() -> {
+            try {
+                File apk = AppUpdater.fetch(getContext(), url, expectedSize, (bytes, total) -> {
+                    JSObject progress = new JSObject();
+                    progress.put("percent", total > 0 ? Math.min(100, bytes * 100 / total) : 0);
+                    notifyListeners("updateProgress", progress);
+                });
+                AppUpdater.install(getContext(), apk);
+                call.resolve();
+            } catch (Exception e) {
+                call.reject(e.getMessage() != null ? e.getMessage() : "Unknown error", e);
+            } finally {
+                updating.set(false);
+            }
+        }, "app-update").start();
     }
 
-    /**
-     * openUpdate({ url }): hands a release APK to the phone's browser, which downloads it and asks before
-     * installing. The app never installs packages itself, so it needs no install permission.
-     */
+    /** openUpdate({ url }): hands the release APK to the phone's browser, for when the in-app update fails. */
     @PluginMethod
     public void openUpdate(PluginCall call) {
         final String url = call.getString("url");
-        if (url == null || !isReleaseUrl(url)) {
+        if (url == null || !AppUpdater.isReleaseUrl(url)) {
             call.reject("Updates can only be downloaded from GitHub over https.");
             return;
         }

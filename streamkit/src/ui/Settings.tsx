@@ -139,21 +139,28 @@ export interface UpdateRowsProps {
   icon: React.ReactNode;
   installIcon: React.ReactNode;
   check: () => Promise<AvailableUpdate | null>;
-  /** Hands the APK to the phone's browser. */
-  download: (apkUrl: string) => Promise<void>;
+  /** Downloads the APK in the app and opens Android's installer. */
+  install: (apkUrl: string, onProgress: (percent: number) => void, size?: number) => Promise<void>;
+  /** Hands the APK to the phone's browser; offered when `install` fails. */
+  openInBrowser: (apkUrl: string) => Promise<void>;
   onTap?: () => void;
 }
 
 /** "Check for updates" as a row of the About card; a found update opens below it. */
-export const UpdateRows: React.FC<UpdateRowsProps> = ({ appName, version, icon, installIcon, check, download, onTap }) => {
+export const UpdateRows: React.FC<UpdateRowsProps> = ({ appName, version, icon, installIcon, check, install, openInBrowser, onTap }) => {
   const [info, setInfo] = React.useState<AvailableUpdate | null>(null);
   const [checking, setChecking] = React.useState(false);
+  /** Percent downloaded while an update is being fetched, else null. */
+  const [progress, setProgress] = React.useState<number | null>(null);
+  const [failed, setFailed] = React.useState(false);
+  const installing = progress !== null;
   const [status, setStatus] = React.useState<{ text: string; tone: 'accent' | 'danger' | 'plain' } | null>(null);
 
   const runCheck = async () => {
-    if (checking) return;
+    if (checking || installing) return;
     onTap?.();
     setChecking(true);
+    setFailed(false);
     setStatus(null);
     try {
       const found = await check();
@@ -166,11 +173,28 @@ export const UpdateRows: React.FC<UpdateRowsProps> = ({ appName, version, icon, 
     }
   };
 
-  const runDownload = async () => {
+  const runInstall = async () => {
+    if (!info || installing) return;
+    onTap?.();
+    setProgress(0);
+    setFailed(false);
+    setStatus(null);
+    try {
+      await install(info.apkUrl, setProgress, info.size);
+      setStatus({ text: 'Downloaded. Confirm the update when Android asks.', tone: 'accent' });
+    } catch (err) {
+      setFailed(true);
+      setStatus({ text: `Update failed: ${err instanceof Error ? err.message : 'unknown error'}`, tone: 'danger' });
+    } finally {
+      setProgress(null);
+    }
+  };
+
+  const runBrowser = async () => {
     if (!info) return;
     onTap?.();
     try {
-      await download(info.apkUrl);
+      await openInBrowser(info.apkUrl);
       setStatus({ text: 'Downloading in your browser. Open the file when it finishes to update.', tone: 'accent' });
     } catch (err) {
       setStatus({ text: `Could not open the download: ${err instanceof Error ? err.message : 'unknown error'}`, tone: 'danger' });
@@ -184,6 +208,7 @@ export const UpdateRows: React.FC<UpdateRowsProps> = ({ appName, version, icon, 
         title="Check for updates"
         hint={checking ? 'Checking…' : `Installed: v${version}`}
         onClick={runCheck}
+        disabled={installing}
         trailing={info ? <RowValue accent>v{info.version} available</RowValue> : undefined}
       />
       {info && (
@@ -199,14 +224,26 @@ export const UpdateRows: React.FC<UpdateRowsProps> = ({ appName, version, icon, 
               {info.releaseNotes}
             </p>
           )}
+          {installing && (
+            <div role="progressbar" aria-label="Downloading the update" aria-valuenow={Math.round(progress)} aria-valuemin={0} aria-valuemax={100}
+              style={{ height: '4px', background: 'var(--border-subtle)', borderRadius: '2px', overflow: 'hidden' }}>
+              <div style={{ height: '100%', background: 'var(--accent-primary)', transformOrigin: 'left', transform: `scaleX(${progress / 100})`, transition: 'transform 0.2s' }} />
+            </div>
+          )}
           <button
             className="interactive btn-primary"
-            onClick={runDownload}
+            disabled={installing}
+            onClick={runInstall}
             style={{ width: '100%', padding: '11px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
           >
             {installIcon}
-            Download in browser
+            {installing ? `Downloading… ${Math.round(progress)}%` : 'Download & update'}
           </button>
+          {failed && (
+            <button className="interactive" onClick={runBrowser} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '11px', fontSize: '13px', fontWeight: 600, color: 'var(--accent-primary)' }}>
+              Download in browser instead
+            </button>
+          )}
         </div>
       )}
       {status && <SettingsNote tone={status.tone}>{status.text}</SettingsNote>}
