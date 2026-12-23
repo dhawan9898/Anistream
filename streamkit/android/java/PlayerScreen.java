@@ -805,10 +805,8 @@ public abstract class PlayerScreen extends AppCompatActivity {
     /** What can be used right now: nothing to play or seek while there is no stream. */
     void updateControlParts() {
         boolean problem = showsProblem();
-        // A page with its own player has no stream of ours to control, but its servers can be changed.
-        boolean nothing = player == null && findViewById(R.id.embed_web_container).getVisibility() != View.VISIBLE;
         centerControls.setVisibility(problem || player == null || awaitingStream ? View.INVISIBLE : View.VISIBLE);
-        bottomBar.setVisibility(problem || nothing ? View.INVISIBLE : View.VISIBLE);
+        bottomBar.setVisibility(problem || player == null ? View.INVISIBLE : View.VISIBLE);
         if (!isTv()) {
             brightnessControl.setVisibility(problem || player == null ? View.INVISIBLE : View.VISIBLE);
             volumeControl.setVisibility(problem || player == null || firstPostPlayButton() != null ? View.INVISIBLE : View.VISIBLE);
@@ -1517,8 +1515,9 @@ public abstract class PlayerScreen extends AppCompatActivity {
     // the sub/dub choice (re-resolved by JS), Subtitles lists "Off" plus
     // every track this stream really has. Video quality has its own button
     // (top right), as in AniStream.
-    // The audio tracks' language codes with encoder defaults dropped (see PlayerRules.trustedCodes).
-    String[] trustedAudioCodes(Tracks tracks) {
+    // What to call each audio track: {name, note or null}, in the order the player lists them. Language
+    // codes that are only an encoder's default are not used (see PlayerRules.trustedCodes, loneTrack).
+    java.util.List<String[]> audioTrackNames(Tracks tracks) {
         java.util.List<String> labels = new java.util.ArrayList<>();
         java.util.List<String> codes = new java.util.ArrayList<>();
         for (Tracks.Group group : tracks.getGroups()) {
@@ -1527,7 +1526,21 @@ public abstract class PlayerScreen extends AppCompatActivity {
             labels.add(f.label);
             codes.add(f.language);
         }
-        return PlayerRules.trustedCodes(labels.toArray(new String[0]), codes.toArray(new String[0]));
+        java.util.List<String[]> names = new java.util.ArrayList<>();
+        if (labels.size() == 1) {
+            names.add(PlayerRules.loneTrack(labels.get(0), codes.get(0), sourceLanguages()));
+            return names;
+        }
+        String[] trusted = PlayerRules.trustedCodes(labels.toArray(new String[0]), codes.toArray(new String[0]));
+        for (int i = 0; i < trusted.length; i++) names.add(new String[]{PlayerRules.audioTrackLabel(labels.get(i), trusted[i], i), null});
+        return names;
+    }
+
+    // A quality as the menus and the button show it (see PlayerRules.qualityName).
+    String qualityName(String label) {
+        java.util.List<String> all = new java.util.ArrayList<>();
+        for (QualityOption option : qualityOptions) all.add(option.label);
+        return PlayerRules.qualityName(label, all);
     }
 
     static final String[] ASPECT_RATIO_KEYS = new String[]{"fit", "crop", "fill"};
@@ -1540,7 +1553,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
                 if (option.trackIndex == currentVideoTrackIndex) label = option.label;
             }
         } else if (currentQualityLabel != null && !currentQualityLabel.isEmpty()) {
-            label = currentQualityLabel;
+            label = qualityName(currentQualityLabel);
         }
         btnQuality.setText(label);
         btnQuality.setContentDescription("Quality, " + label);
@@ -1552,22 +1565,22 @@ public abstract class PlayerScreen extends AppCompatActivity {
     String streamDetails() {
         java.util.List<Integer> heights = new java.util.ArrayList<>();
         java.util.List<String> audio = new java.util.ArrayList<>();
+        String audioNote = null;
         if (player != null) {
-            int audioIndex = 0;
-            String[] trusted = trustedAudioCodes(player.getCurrentTracks());
+            for (String[] name : audioTrackNames(player.getCurrentTracks())) {
+                audio.add(name[0]);
+                audioNote = name[1];
+            }
             for (Tracks.Group group : player.getCurrentTracks().getGroups()) {
                 if (group.getType() == C.TRACK_TYPE_VIDEO) {
                     for (int i = 0; i < group.length; i++) heights.add(group.getTrackFormat(i).height);
-                } else if (group.getType() == C.TRACK_TYPE_AUDIO && group.length > 0) {
-                    Format f = group.getTrackFormat(0);
-                    audio.add(PlayerRules.audioTrackLabel(f.label, trusted[audioIndex], audioIndex++));
                 }
             }
         }
         if (heights.size() <= 1) {
             for (QualityOption option : qualityOptions) heights.add(PlayerRules.qualityHeight(option.label));
         }
-        return PlayerRules.streamSummary(heights, audio, currentServerId);
+        return PlayerRules.streamSummary(heights, audio, audioNote, currentServerId);
     }
 
     void setPlaybackSpeed(float speed) {
@@ -1932,10 +1945,10 @@ public abstract class PlayerScreen extends AppCompatActivity {
         if (player == null || option.label.equals(currentQualityLabel)) return;
         if (!completingHandover && canHandOver()) {
             setAsideAwaitedSwitch();
-            switchNotice.show("Switching to " + option.label + "…");
+            switchNotice.show("Switching to " + qualityName(option.label) + "…");
             startHandover(option.url, pendingReferer, pendingHeadersJson, pendingSubtitlesJson, false,
                     () -> switchQuality(option),
-                    error -> switchNotice.showResult(option.label + " didn't start. Quality unchanged."));
+                    error -> switchNotice.showResult(qualityName(option.label) + " didn't start. Quality unchanged."));
             return;
         }
         onQualityPicked(option.label);
@@ -3415,7 +3428,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
     }
 
     void enterPip() {
-        if (!pipSupported() || player == null) return; // not for the embedded web player
+        if (!pipSupported() || player == null) return;
         try {
             enterPictureInPictureMode(buildPipParams());
         } catch (IllegalStateException | IllegalArgumentException e) {
@@ -3605,6 +3618,11 @@ public abstract class PlayerScreen extends AppCompatActivity {
     void onSubtitlePicked(String label) { }
 
     void onQualityPicked(String label) { }
+
+    // The languages the source says this stream is in; empty when it does not say.
+    java.util.List<String> sourceLanguages() {
+        return qualityOptions.isEmpty() ? new java.util.ArrayList<>() : PlayerRules.languagesNamed(currentQualityLabel);
+    }
 
     void onAspectPicked(String key) { }
 

@@ -415,6 +415,12 @@ public class ExoPlayerActivity extends PlayerScreen {
         resolveNatively(episodeNumber, currentMode, lastKnownPositionMs, true, false, this::retryPlayback);
     }
 
+    // Sub is the Japanese original, dub is English; a file's own tag may say otherwise.
+    @Override
+    java.util.List<String> sourceLanguages() {
+        return java.util.Collections.singletonList("sub".equals(currentMode) ? "Japanese" : "English");
+    }
+
     @Override
     java.util.List<OptionSheet.Row> audioChoices() {
         java.util.List<OptionSheet.Row> audioRows = new java.util.ArrayList<>();
