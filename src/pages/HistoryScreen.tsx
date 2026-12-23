@@ -150,7 +150,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
       />
 
       {/* Tabs */}
-      <div style={{ padding: '16px 20px 8px 20px' }}>
+      <div className="seg-fit" style={{ padding: '16px 20px 8px 20px' }}>
         <div className="seg-track">
           <button
             onClick={() => { hapticLight(); setActiveTab('history'); }}
