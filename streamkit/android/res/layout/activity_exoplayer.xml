@@ -1,0 +1,649 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Netflix-style player chrome: back + centered title on top, bare
+     replay10 / play-pause / forward10 in the middle, a red seek bar with
+     remaining time and a Speed / Lock / Episodes / Audio & Subtitles /
+     Next Ep. action row at the bottom. Skip Intro / Skip Outro / post-play
+     live outside the auto-hiding chrome so they're always reachable. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/root_container"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#000000">
+
+    <androidx.media3.ui.PlayerView
+        android:id="@+id/player_view"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        app:use_controller="false"
+        app:surface_type="texture_view"
+        app:resize_mode="fit" />
+
+    <FrameLayout
+        android:id="@+id/embed_web_container"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
+    <!-- Transparent touch surface for gestures: double-tap seek and tap to show or hide the controls (volume and brightness have sliders in the controls) -->
+    <View
+        android:id="@+id/gesture_overlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- Buffering spinner (Netflix red) -->
+    <ProgressBar
+        android:id="@+id/buffering_spinner"
+        android:layout_width="56dp"
+        android:layout_height="56dp"
+        android:layout_gravity="center"
+        android:indeterminateTint="#E50914"
+        android:visibility="gone" />
+
+    <!-- Gesture feedback indicator (volume / brightness) -->
+    <TextView
+        android:id="@+id/gesture_indicator"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:paddingStart="20dp"
+        android:paddingEnd="20dp"
+        android:paddingTop="12dp"
+        android:paddingBottom="12dp"
+        android:textColor="#ffffff"
+        android:textStyle="bold"
+        android:textSize="14sp"
+        android:visibility="gone" />
+
+    <!-- All auto-hiding chrome, faded in/out together -->
+    <FrameLayout
+        android:id="@+id/controls_root"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <View
+            android:id="@+id/scrim_top"
+            android:layout_width="match_parent"
+            android:layout_height="120dp"
+            android:layout_gravity="top" />
+
+        <View
+            android:id="@+id/scrim_bottom"
+            android:layout_width="match_parent"
+            android:layout_height="170dp"
+            android:layout_gravity="bottom" />
+
+        <!-- Top bar: back | centered title -->
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:paddingTop="12dp">
+
+            <ImageView
+                android:id="@+id/btn_back"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_gravity="start|center_vertical"
+                android:padding="10dp"
+                android:src="@drawable/ic_back"
+                android:contentDescription="Back" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:layout_marginStart="150dp"
+                android:layout_marginEnd="150dp"
+                android:gravity="center_horizontal"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/text_title"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:textColor="#ffffff"
+                    android:textStyle="bold"
+                    android:textSize="15sp"
+                    android:maxLines="1"
+                    android:ellipsize="end" />
+
+                <TextView
+                    android:id="@+id/text_episode"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:textColor="#d2d2d2"
+                    android:textSize="12sp"
+                    android:maxLines="1"
+                    android:ellipsize="end" />
+            </LinearLayout>
+
+            <!-- Top-right controls: Picture-in-Picture and picture fit -->
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="end|center_vertical"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btn_pip"
+                    android:layout_width="wrap_content"
+                    android:layout_height="32dp"
+                    android:layout_marginEnd="8dp"
+                    android:gravity="center"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:textColor="#ffffff"
+                    android:textSize="12sp"
+                    android:textStyle="bold"
+                    android:text="PiP"
+                    android:contentDescription="Picture in Picture" />
+
+                <TextView
+                    android:id="@+id/btn_enhance"
+                    android:layout_width="wrap_content"
+                    android:layout_height="32dp"
+                    android:layout_marginEnd="8dp"
+                    android:gravity="center"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:textColor="#ffffff"
+                    android:textSize="12sp"
+                    android:textStyle="bold"
+                    android:text="Enhance"
+                    android:contentDescription="Video enhancement" />
+
+                <TextView
+                    android:id="@+id/btn_aspect_ratio"
+                    android:layout_width="wrap_content"
+                    android:layout_height="32dp"
+                    android:layout_marginEnd="8dp"
+                    android:gravity="center"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:textColor="#ffffff"
+                    android:textSize="12sp"
+                    android:textStyle="bold"
+                    android:text="Fit"
+                    android:contentDescription="Aspect Ratio" />
+
+                <!-- Servers tile: shown only when the app sent servers that have a stream for this title -->
+                <TextView
+                    android:id="@+id/btn_servers"
+                    android:layout_width="wrap_content"
+                    android:layout_height="32dp"
+                    android:layout_marginEnd="8dp"
+                    android:gravity="center"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:textColor="#ffffff"
+                    android:textSize="12sp"
+                    android:textStyle="bold"
+                    android:text="Servers"
+                    android:visibility="gone"
+                    android:contentDescription="Servers" />
+
+                <TextView
+                    android:id="@+id/btn_quality"
+                    android:layout_width="wrap_content"
+                    android:layout_height="32dp"
+                    android:gravity="center"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:textColor="#ffffff"
+                    android:textSize="12sp"
+                    android:textStyle="bold"
+                    android:text="Auto"
+                    android:contentDescription="Video Quality" />
+            </LinearLayout>
+        </FrameLayout>
+
+        <!-- Center transport row: replay10 - play/pause - forward10, bare icons -->
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <FrameLayout
+                android:id="@+id/btn_rewind"
+                android:layout_width="64dp"
+                android:layout_height="64dp"
+                android:layout_marginEnd="56dp"
+                android:contentDescription="Back 10 seconds">
+
+                <ImageView
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:padding="6dp"
+                    android:src="@drawable/ic_replay" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:paddingTop="6dp"
+                    android:text="10"
+                    android:textColor="#ffffff"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+            </FrameLayout>
+
+            <ImageView
+                android:id="@+id/btn_play_pause"
+                android:layout_width="80dp"
+                android:layout_height="80dp"
+                android:padding="8dp"
+                android:src="@drawable/ic_play"
+                android:contentDescription="Play/Pause" />
+
+            <FrameLayout
+                android:id="@+id/btn_forward"
+                android:layout_width="64dp"
+                android:layout_height="64dp"
+                android:layout_marginStart="56dp"
+                android:contentDescription="Forward 10 seconds">
+
+                <ImageView
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:padding="6dp"
+                    android:scaleX="-1"
+                    android:src="@drawable/ic_replay" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:paddingTop="6dp"
+                    android:text="10"
+                    android:textColor="#ffffff"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+            </FrameLayout>
+        </LinearLayout>
+
+        <!-- Bottom: red seek bar + remaining time, then the action row -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom"
+            android:orientation="vertical"
+            android:paddingStart="16dp"
+            android:paddingEnd="20dp"
+            android:paddingBottom="8dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <SeekBar
+                    android:id="@+id/seek_bar"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:max="1000"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="10dp"
+                    android:progressTint="#E50914"
+                    android:progressBackgroundTint="#FFFFFF"
+                    android:secondaryProgressTint="#99FFFFFF"
+                    android:thumbTint="#E50914" />
+
+                <TextView
+                    android:id="@+id/text_remaining_time"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:minWidth="44dp"
+                    android:gravity="end"
+                    android:text="0:00"
+                    android:textColor="#ffffff"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <LinearLayout
+                    android:id="@+id/btn_speed"
+                    style="@style/NetflixPlayerAction">
+
+                    <ImageView
+                        style="@style/NetflixPlayerActionIcon"
+                        android:src="@drawable/ic_speed" />
+
+                    <TextView
+                        android:id="@+id/text_speed_label"
+                        style="@style/NetflixPlayerActionLabel"
+                        android:text="Speed (1x)" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/btn_lock"
+                    style="@style/NetflixPlayerAction">
+
+                    <ImageView
+                        style="@style/NetflixPlayerActionIcon"
+                        android:src="@drawable/ic_lock" />
+
+                    <TextView
+                        style="@style/NetflixPlayerActionLabel"
+                        android:text="Lock" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/btn_episodes"
+                    style="@style/NetflixPlayerAction"
+                    android:visibility="gone">
+
+                    <ImageView
+                        style="@style/NetflixPlayerActionIcon"
+                        android:src="@drawable/ic_episodes" />
+
+                    <TextView
+                        style="@style/NetflixPlayerActionLabel"
+                        android:text="Episodes" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/btn_audio_subs"
+                    style="@style/NetflixPlayerAction">
+
+                    <ImageView
+                        style="@style/NetflixPlayerActionIcon"
+                        android:src="@drawable/ic_subtitles" />
+
+                    <TextView
+                        style="@style/NetflixPlayerActionLabel"
+                        android:text="Audio &amp; Subtitles" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/btn_next_ep"
+                    style="@style/NetflixPlayerAction"
+                    android:visibility="gone">
+
+                    <ImageView
+                        style="@style/NetflixPlayerActionIcon"
+                        android:src="@drawable/ic_skip_next" />
+
+                    <TextView
+                        style="@style/NetflixPlayerActionLabel"
+                        android:text="Next Ep." />
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Brightness slider: appears with the chrome (tap the screen). The
+             SeekBar is laid out wide and rotated, so it reads bottom-to-top. -->
+        <LinearLayout
+            android:id="@+id/panel_brightness"
+            android:layout_width="44dp"
+            android:layout_height="wrap_content"
+            android:layout_gravity="start|center_vertical"
+            android:layout_marginStart="28dp"
+            android:layout_marginBottom="30dp"
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
+
+            <FrameLayout
+                android:layout_width="44dp"
+                android:layout_height="140dp">
+
+                <SeekBar
+                    android:id="@+id/slider_brightness"
+                    android:layout_width="140dp"
+                    android:layout_height="44dp"
+                    android:layout_gravity="center"
+                    android:contentDescription="Brightness"
+                    android:max="100"
+                    android:paddingStart="16dp"
+                    android:paddingEnd="16dp"
+                    android:progressBackgroundTint="#66FFFFFF"
+                    android:progressTint="#FFFFFF"
+                    android:rotation="270"
+                    android:thumbTint="#FFFFFF" />
+            </FrameLayout>
+
+            <ImageView
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:layout_marginTop="6dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_brightness" />
+        </LinearLayout>
+
+        <!-- Volume slider: appears with the chrome (tap the screen). The
+             SeekBar is laid out wide and rotated, so it reads bottom-to-top. -->
+        <LinearLayout
+            android:id="@+id/panel_volume"
+            android:layout_width="44dp"
+            android:layout_height="wrap_content"
+            android:layout_gravity="end|center_vertical"
+            android:layout_marginEnd="28dp"
+            android:layout_marginBottom="30dp"
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
+
+            <FrameLayout
+                android:layout_width="44dp"
+                android:layout_height="140dp">
+
+                <SeekBar
+                    android:id="@+id/slider_volume"
+                    android:layout_width="140dp"
+                    android:layout_height="44dp"
+                    android:layout_gravity="center"
+                    android:contentDescription="Volume"
+                    android:max="100"
+                    android:paddingStart="16dp"
+                    android:paddingEnd="16dp"
+                    android:progressBackgroundTint="#66FFFFFF"
+                    android:progressTint="#FFFFFF"
+                    android:rotation="270"
+                    android:thumbTint="#FFFFFF" />
+            </FrameLayout>
+
+            <ImageView
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:layout_marginTop="6dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_volume" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <!-- Scrub preview: the frame (and time) being seeked to, floating above the
+         seek bar thumb while it is dragged.
+         Positioned from code (PlayerScreen). -->
+    <LinearLayout
+        android:id="@+id/seek_preview_container"
+        android:layout_width="168dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|start"
+        android:layout_marginBottom="104dp"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <FrameLayout
+            android:id="@+id/seek_preview_card"
+            android:layout_width="168dp"
+            android:layout_height="95dp"
+            android:layout_marginBottom="6dp"
+            android:background="#000000"
+            android:visibility="gone">
+
+            <!-- Live frame from a small second player (streams without sprite sheets). -->
+            <TextureView
+                android:id="@+id/seek_preview_video"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone" />
+
+            <ImageView
+                android:id="@+id/seek_preview_image"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:scaleType="centerCrop" />
+        </FrameLayout>
+
+        <TextView
+            android:id="@+id/seek_preview_time"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp"
+            android:textColor="#ffffff"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Skip Intro / Skip Outro / Watch Credits / Next Episode. Sits above
+         the bottom bar while the chrome is up, drops to the corner when it
+         hides (translationY is animated from code). -->
+    <LinearLayout
+        android:id="@+id/post_play_container"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="20dp"
+        android:layout_marginBottom="24dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/btn_skip_intro"
+            style="@style/NetflixSkipButton"
+            android:text="Skip Intro" />
+
+        <TextView
+            android:id="@+id/btn_skip_outro"
+            style="@style/NetflixSkipButton"
+            android:text="Skip Outro" />
+
+        <TextView
+            android:id="@+id/btn_watch_credits"
+            style="@style/NetflixSkipButton"
+            android:text="Watch Credits" />
+
+        <!-- RelativeLayout, not FrameLayout: the countdown fill takes the label's size. In a
+             wrap_content FrameLayout a match_parent child takes all the width it is offered, which
+             stretched this pill across the whole screen. -->
+        <RelativeLayout
+            android:id="@+id/btn_next_episode"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_marginStart="8dp"
+            android:visibility="gone">
+
+            <!-- Countdown: a soft fill sweeping across the pill until the
+                 next episode starts (clipped to the pill's shape). -->
+            <View
+                android:id="@+id/next_episode_fill"
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_alignStart="@+id/next_episode_label"
+                android:layout_alignEnd="@+id/next_episode_label"
+                android:layout_alignTop="@+id/next_episode_label"
+                android:layout_alignBottom="@+id/next_episode_label" />
+
+            <!-- Same metrics as the Skip Intro / Skip Outro pills beside it
+                 (NetflixSkipButton): text only, no icon. -->
+            <TextView
+                android:id="@+id/next_episode_label"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:text="Next Episode"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </RelativeLayout>
+    </LinearLayout>
+
+    <!-- Screen lock: shown briefly when the locked screen is tapped -->
+    <LinearLayout
+        android:id="@+id/unlock_container"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="32dp"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/btn_unlock"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:padding="14dp"
+            android:src="@drawable/ic_lock_open"
+            android:contentDescription="Unlock screen" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Screen Locked"
+            android:textColor="#ffffff"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Tap to unlock"
+            android:textColor="#b3b3b3"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <!-- Playback error overlay - last child so it renders and receives touches
+         above everything else. -->
+    <LinearLayout
+        android:id="@+id/error_overlay"
+        android:layout_width="300dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:orientation="vertical"
+        android:gravity="center"
+        android:padding="20dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/text_error_message"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:textColor="#ffffff"
+            android:textSize="12sp"
+            android:layout_marginBottom="14dp" />
+
+        <TextView
+            android:id="@+id/btn_retry"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:gravity="center"
+            android:text="Retry"
+            android:textColor="#000000"
+            android:textStyle="bold"
+            android:textSize="13sp" />
+    </LinearLayout>
+</FrameLayout>

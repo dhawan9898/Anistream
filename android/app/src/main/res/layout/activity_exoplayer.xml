@@ -19,6 +19,12 @@
         app:surface_type="texture_view"
         app:resize_mode="fit" />
 
+    <FrameLayout
+        android:id="@+id/embed_web_container"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
     <!-- Transparent touch surface for gestures: double-tap seek and tap to show or hide the controls (volume and brightness have sliders in the controls) -->
     <View
         android:id="@+id/gesture_overlay"
@@ -89,8 +95,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_gravity="center"
-                android:layout_marginStart="140dp"
-                android:layout_marginEnd="140dp"
+                android:layout_marginStart="150dp"
+                android:layout_marginEnd="150dp"
                 android:gravity="center_horizontal"
                 android:orientation="vertical">
 
@@ -115,7 +121,7 @@
                     android:ellipsize="end" />
             </LinearLayout>
 
-            <!-- Top Right Action Controls: Aspect Ratio & Quality -->
+            <!-- Top-right controls: Picture-in-Picture and picture fit -->
             <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
@@ -164,6 +170,22 @@
                     android:textStyle="bold"
                     android:text="Fit"
                     android:contentDescription="Aspect Ratio" />
+
+                <!-- Servers tile: shown only when the app sent servers that have a stream for this title -->
+                <TextView
+                    android:id="@+id/btn_servers"
+                    android:layout_width="wrap_content"
+                    android:layout_height="32dp"
+                    android:layout_marginEnd="8dp"
+                    android:gravity="center"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:textColor="#ffffff"
+                    android:textSize="12sp"
+                    android:textStyle="bold"
+                    android:text="Servers"
+                    android:visibility="gone"
+                    android:contentDescription="Servers" />
 
                 <TextView
                     android:id="@+id/btn_quality"
@@ -446,7 +468,7 @@
 
     <!-- Scrub preview: the frame (and time) being seeked to, floating above the
          seek bar thumb while it is dragged.
-         Positioned from code (ExoPlayerActivity). -->
+         Positioned from code (PlayerScreen). -->
     <LinearLayout
         android:id="@+id/seek_preview_container"
         android:layout_width="168dp"

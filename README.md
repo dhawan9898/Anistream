@@ -194,7 +194,8 @@ src/
 └── App.tsx                     navigation, playback sessions, native event wiring
 
 android/app/src/main/java/com/anicli/stream/
-├── ExoPlayerActivity.java      native player UI, gestures, auto-retry, progress reporting
+├── PlayerScreen.java           shared native player (from streamkit): UI, gestures, auto-retry, progress
+├── ExoPlayerActivity.java      what only AniStream adds: Sub and Dub, in-player lookup, AniSkip
 ├── ExoPlayerPlugin.java        Capacitor plugin: play/open/fail + events back to JS
 └── AniSkipClient.java          native skip-time lookup
 
