@@ -82,6 +82,8 @@ export interface PlayEpisodeOption {
   title?: string;
   synopsis?: string;
   thumbnail?: string;
+  // The audio it is downloaded in: 'sub', 'dub' or 'sub,dub'. The player then asks the app for it.
+  saved?: string;
 }
 
 export type PlayOptions = Parameters<ExoPlayerPluginInterface['play']>[0];

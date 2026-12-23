@@ -295,6 +295,10 @@ public class ExoPlayerActivity extends AppCompatActivity {
     private boolean recapShowing = false;
     private AniSkipClient.SkipInterval outroInterval;
     private boolean skipTimesFetched = false;
+    // A lookup that failed (busy service, no connection) is asked again for this episode, a few times.
+    private int skipTimesRetries = 0;
+    private static final int MAX_SKIP_TIMES_RETRIES = 3;
+    private static final long SKIP_TIMES_RETRY_MS = 20_000;
 
     private boolean userSeeking = false;
     private String currentMode = "sub";
@@ -329,13 +333,16 @@ public class ExoPlayerActivity extends AppCompatActivity {
         final String title;
         final String synopsis;
         final String thumbnail;
+        /** The audio this episode is downloaded in: "sub", "dub", "sub,dub" or "". */
+        final String saved;
 
-        EpisodeOption(String id, String number, String title, String synopsis, String thumbnail) {
+        EpisodeOption(String id, String number, String title, String synopsis, String thumbnail, String saved) {
             this.id = id;
             this.number = number;
             this.title = title;
             this.synopsis = synopsis;
             this.thumbnail = thumbnail;
+            this.saved = saved;
         }
     }
 
@@ -547,6 +554,7 @@ public class ExoPlayerActivity extends AppCompatActivity {
         nextEpisodeTriggered = false;
         postPlayDismissed = false;
         introAutoSkipped = false;
+        skipTimesRetries = 0;
         nativePrefetchStarted = false;
         hidePostPlay();
         btnSkipIntro.setVisibility(View.GONE);
@@ -703,11 +711,20 @@ public class ExoPlayerActivity extends AppCompatActivity {
     // `fallback` hands the request to the app's JavaScript as before.
     // `announce` tells JS which episode/audio is now playing, so watch
     // history and its own bookkeeping follow.
+    // Downloaded in this audio: the app has the file, so nothing is looked up on the network for it.
+    private boolean isSaved(String number, String mode) {
+        for (EpisodeOption option : episodeOptions) {
+            if (episodeNumbersMatch(option.number, number)) return ("," + option.saved + ",").contains("," + mode + ",");
+        }
+        return false;
+    }
+
     private void resolveNatively(final String number, final String mode, final long resumeMs,
                                  final boolean fresh, final boolean announce, final Runnable fallback) {
         final int token = ++resolveToken;
         final String episodeId = episodeIdFor(number);
-        if (episodeId == null) {
+        // `fresh` means the saved copy (or the last link) just failed: that one does go to the network.
+        if (episodeId == null || (!fresh && isSaved(number, mode))) {
             fallback.run();
             return;
         }
@@ -773,7 +790,7 @@ public class ExoPlayerActivity extends AppCompatActivity {
         if (nativePrefetchStarted || duration <= 0 || duration - position > NATIVE_PREFETCH_REMAINING_MS) return;
         String next = nextEpisodeNumber();
         String id = episodeIdFor(next);
-        if (id == null) return;
+        if (id == null || isSaved(next, currentMode)) return;
         nativePrefetchStarted = true;
         final String mode = currentMode;
         NativeStreamResolver.runAsync(() -> {
@@ -2563,7 +2580,7 @@ public class ExoPlayerActivity extends AppCompatActivity {
                 String number = obj.optString("number", "");
                 if (id.isEmpty() || number.isEmpty()) continue;
                 episodeOptions.add(new EpisodeOption(id, number,
-                        obj.optString("title", ""), obj.optString("synopsis", ""), obj.optString("thumbnail", "")));
+                        obj.optString("title", ""), obj.optString("synopsis", ""), obj.optString("thumbnail", ""), obj.optString("saved", "")));
             }
         } catch (Exception e) {
             Log.w(TAG, "Failed to parse episodes JSON", e);
@@ -2863,7 +2880,9 @@ public class ExoPlayerActivity extends AppCompatActivity {
         // without a round trip through JavaScript (see setNextEpisode).
         Intent prefetched = prefetchedNextIntent;
         if (prefetched != null && next != null
-                && android.os.SystemClock.elapsedRealtime() - prefetchedAtMs < PREFETCH_MAX_AGE_MS
+                // A link goes stale, a downloaded file does not.
+                && (prefetched.getBooleanExtra("offline", false)
+                        || android.os.SystemClock.elapsedRealtime() - prefetchedAtMs < PREFETCH_MAX_AGE_MS)
                 && episodeNumber != null && episodeNumber.equals(prefetchedAfterEpisode)
                 && currentMode != null && currentMode.equals(prefetchedMode)
                 && next.equals(prefetched.getStringExtra("episode"))) {
@@ -3464,12 +3483,33 @@ public class ExoPlayerActivity extends AppCompatActivity {
         long durationMs = player.getDuration();
         if (durationMs <= 0) return;
         skipTimesFetched = true;
-        AniSkipClient.fetchSkipIntervals3(animeTitle, episodeNumber, durationMs / 1000, handler,
-                (opening, ending, recap) -> {
-                    if (introInterval == null) introInterval = opening;
-                    if (outroInterval == null) outroInterval = ending;
-                    if (recapInterval == null) recapInterval = recap;
-                });
+        final String title = animeTitle;
+        final String episode = episodeNumber;
+        AniSkipClient.fetchSkipIntervals(title, episode, durationMs / 1000, handler, new AniSkipClient.Callback() {
+            // The answer can arrive after the viewer moved on to another episode.
+            private boolean stillPlaying() {
+                return java.util.Objects.equals(title, animeTitle) && java.util.Objects.equals(episode, episodeNumber);
+            }
+
+            @Override
+            public void onResult(AniSkipClient.SkipInterval opening, AniSkipClient.SkipInterval ending, AniSkipClient.SkipInterval recap) {
+                if (!stillPlaying()) return;
+                if (introInterval == null) introInterval = opening;
+                if (outroInterval == null) outroInterval = ending;
+                if (recapInterval == null) recapInterval = recap;
+            }
+
+            @Override
+            public void onFailed() {
+                if (!stillPlaying() || skipTimesRetries >= MAX_SKIP_TIMES_RETRIES) return;
+                skipTimesRetries++;
+                handler.postDelayed(() -> {
+                    if (!stillPlaying()) return;
+                    skipTimesFetched = false;
+                    maybeFetchSkipTimes();
+                }, SKIP_TIMES_RETRY_MS);
+            }
+        });
     }
 
     private static AniSkipClient.SkipInterval readSkipRange(Intent intent, String prefix) {
@@ -3990,6 +4030,8 @@ public class ExoPlayerActivity extends AppCompatActivity {
                 try { unregisterReceiver(pipReceiver); } catch (IllegalArgumentException ignored) { }
                 pipReceiver = null;
             }
+            // Skip and Next Episode live in here; it was hidden for the small window.
+            postPlayContainer.setVisibility(View.VISIBLE);
             if (!activityStopped) setControlsVisible(true);
         }
     }

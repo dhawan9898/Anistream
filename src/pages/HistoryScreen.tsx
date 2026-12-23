@@ -178,7 +178,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
                 return (
                   <div
                     key={`${item.animeId}-${item.episodeId}`}
-                    {...pressable(`Play ${item.animeTitle}, episode ${item.episodeNumber}`, () => { hapticMedium(); onPlayHistoryItem(item); })}
+                    {...pressable(finished ? `Play the episode after ${item.animeTitle}, episode ${item.episodeNumber}` : `Play ${item.animeTitle}, episode ${item.episodeNumber}`, () => { hapticMedium(); onPlayHistoryItem(item); })}
                     className="interactive media-row"
                   >
                     <div className="media-row-thumb">
@@ -188,7 +188,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
                     </div>
                     <div className="media-row-text">
                       <h3>{item.animeTitle}</h3>
-                      <p className="status">Episode {item.episodeNumber} · {finished ? 'Watched' : `${progressPct}% watched`}</p>
+                      <p className="status">Episode {item.episodeNumber} · {finished ? 'Watched, plays the next one' : `${progressPct}% watched`}</p>
                     </div>
 
                     <button
