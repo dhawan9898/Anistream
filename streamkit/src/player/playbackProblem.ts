@@ -8,6 +8,8 @@ export interface PlaybackProblem {
 }
 
 export const OFFLINE_TEXT = "You're offline. Your downloads still work.";
+/** For a video that was found but does not play in the player. */
+export const CANT_PLAY_TEXT = "This video can't be played right now.";
 
 export function playbackProblem(error: unknown, online: boolean, what: 'episode' | 'title' = 'title'): PlaybackProblem {
   if (!online) return { text: OFFLINE_TEXT, offline: true };
