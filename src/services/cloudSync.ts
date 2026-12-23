@@ -30,6 +30,8 @@ export interface CloudStatus {
   syncing: boolean;
   lastSyncedAt: number | null;
   error: string | null;
+  /** What the server or the connection really said, for error reports. */
+  errorDetail?: string;
 }
 
 export interface CloudSyncOptions {
@@ -70,6 +72,14 @@ const PUSH_ATTEMPTS = 5;
 const OVERWRITTEN_MS = 60_000;
 // So soon after a push the cloud is looked at once more, while that can still be told.
 const CONFIRM_MS = 10_000;
+// While the server cannot be reached the waits between tries grow from the first to the second.
+const RETRY_MIN_MS = 30_000;
+const RETRY_MAX_MS = 15 * 60_000;
+
+/** Shown when it is the server or the connection, and nothing the viewer entered. */
+const UNAVAILABLE = 'Accounts and sync are not available right now. What is on this device is safe. Try again later.';
+type RequestError = Error & { status?: number; unavailable?: boolean; detail?: string };
+const unavailable = (detail: string, status?: number): RequestError => Object.assign(new Error(UNAVAILABLE), { unavailable: true, detail, status });
 
 /** What this device and the cloud agreed on for one collection. */
 interface Base {
@@ -135,8 +145,13 @@ export function createCloudSync(options: CloudSyncOptions) {
 
   async function request(path: string, init: { method?: string; body?: unknown; token?: string; headers?: Record<string, string> } = {}): Promise<unknown> {
     const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), REQUEST_TIMEOUT_MS);
-    try {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Raced as well as aborted: on Android everything but a GET goes through CapacitorHttp, which
+    // ignores the signal and has no time limit of its own.
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => { reject(unavailable('The server took too long to answer')); ctl.abort(); }, REQUEST_TIMEOUT_MS);
+    });
+    const answer = (async () => {
       const res = await doFetch(`${base}${path}`, {
         method: init.method ?? 'GET',
         headers: {
@@ -148,18 +163,24 @@ export function createCloudSync(options: CloudSyncOptions) {
         body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
         signal: ctl.signal
       });
-      const text = await res.text();
+      return { status: res.status, ok: res.ok, text: await res.text() };
+    })();
+    try {
+      const { status: code, ok, text } = await Promise.race([answer, timeout]).catch((e: RequestError) => {
+        throw e?.unavailable ? e : unavailable(e instanceof Error ? e.message : 'No connection');
+      });
       let data: unknown = null;
-      try { data = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
-      if (!res.ok) {
-        const d = (data ?? {}) as Record<string, unknown>;
-        const message = d.msg ?? d.error_description ?? d.message ?? d.error ?? `Request failed (HTTP ${res.status})`;
-        throw Object.assign(new Error(String(message)), { status: res.status });
+      // A page instead of JSON is not from Supabase: a paused project, a proxy or a Wi-Fi login page.
+      try { data = text ? JSON.parse(text) : null; } catch { throw unavailable(`Not an answer from the server (HTTP ${code})`, code); }
+      if (!ok) {
+        const d = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+        const said = d.msg ?? d.error_description ?? d.message ?? d.error;
+        const message = String(said ?? `Request failed (HTTP ${code})`);
+        // Down, paused, without its tables, or no longer accepting the app's key.
+        if (code >= 500 || code === 404 || said === undefined || (code !== 400 && /api key/i.test(message))) throw unavailable(`${message} (HTTP ${code})`, code);
+        throw Object.assign(new Error(message), { status: code });
       }
       return data;
-    } catch (e) {
-      if (e instanceof Error && e.name === 'AbortError') throw new Error('The server took too long to answer');
-      throw e;
     } finally {
       clearTimeout(timer);
     }
@@ -190,7 +211,7 @@ export function createCloudSync(options: CloudSyncOptions) {
     save(BASE_KEY, null);
     for (const kind of options.largeBase?.kinds ?? []) void options.largeBase!.save(kind, null).catch(() => undefined);
     save(SYNCED_KEY, null);
-    setStatus({ user: null, lastSyncedAt: null, syncing: false });
+    setStatus({ user: null, lastSyncedAt: null, syncing: false, error: null, errorDetail: undefined });
   }
 
   /** A token good for the next request, refreshed when it is about to run out (or `renew` is set). */
@@ -203,8 +224,11 @@ export function createCloudSync(options: CloudSyncOptions) {
       return epoch === started ? adopt(answer)?.accessToken ?? null : null;
     } catch (e) {
       // The refresh token was revoked or expired: signed out. Anything else (offline): try again later.
-      const code = (e as { status?: number }).status;
-      if (epoch === started && (code === 400 || code === 401 || code === 403)) forget();
+      const { status: code, unavailable: down } = e as RequestError;
+      if (epoch === started && !down && (code === 400 || code === 401 || code === 403)) {
+        forget();
+        setStatus({ error: 'You were signed out. Sign in again to keep syncing. What is on this device is safe.', errorDetail: (e as Error).message });
+      }
       throw e;
     }
   }
@@ -389,7 +413,8 @@ export function createCloudSync(options: CloudSyncOptions) {
     }
     if (epoch !== started) return;
     save(SYNCED_KEY, Date.now());
-    setStatus({ lastSyncedAt: Date.now(), error: null });
+    outages = 0;
+    setStatus({ lastSyncedAt: Date.now(), error: null, errorDetail: undefined });
   }
 
   let confirmTimer: ReturnType<typeof setTimeout> | null = null;
@@ -408,7 +433,16 @@ export function createCloudSync(options: CloudSyncOptions) {
     running = runSync()
       .catch(e => {
         // Signed out while it ran: nothing to report.
-        if (epoch === started || session) setStatus({ error: e instanceof Error ? e.message : 'Sync failed' });
+        if (epoch !== started && !session) return;
+        const { message, detail, unavailable: down } = e as RequestError;
+        setStatus({ error: e instanceof Error ? message : 'Sync failed', errorDetail: detail });
+        if (!down) { outages = 0; return; }
+        // Not again at once for what changed meanwhile; the next try takes everything along.
+        again = false;
+        outages++;
+        if (timer) clearTimeout(timer);
+        timer = null;
+        schedule();
       })
       .finally(() => {
         running = null;
@@ -418,12 +452,20 @@ export function createCloudSync(options: CloudSyncOptions) {
     return running;
   }
 
+  // Syncs in a row that could not reach the server.
+  let outages = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  /** Call when local data changed: syncs a few seconds later, once, however many changes arrive. */
+  /**
+   * Call when local data changed: syncs a few seconds later, once, however many changes arrive.
+   * During an outage the next try is already set, and playback (which saves all the time) does not
+   * bring it forward. Opening the app, coming online and "Sync now" still try at once.
+   */
   function schedule(): void {
     if (!configured || !session || closing) return;
+    if (timer && outages > 0) return;
     if (timer) clearTimeout(timer);
-    timer = setTimeout(() => { timer = null; void syncNow(); }, DEBOUNCE_MS);
+    timer = setTimeout(() => { timer = null; void syncNow(); }, outages > 0 ? Math.min(RETRY_MIN_MS * 2 ** (outages - 1), RETRY_MAX_MS) : DEBOUNCE_MS);
+    if (outages > 0) (timer as { unref?: () => void }).unref?.();
   }
 
   /** Adopts the session of someone who just signed in. */
@@ -471,7 +513,8 @@ export function createCloudSync(options: CloudSyncOptions) {
         method: 'POST',
         body: { type: 'signup', email: email.trim(), token: cleanToken }
       });
-    } catch {
+    } catch (e) {
+      if ((e as RequestError).unavailable) throw e;
       res = await request('/auth/v1/verify', {
         method: 'POST',
         body: { type: 'email', email: email.trim(), token: cleanToken }

@@ -63,7 +63,7 @@ export function startErrorCapture(): void {
   // Sync problems (each distinct message once).
   let lastSyncError: string | null = null;
   cloud.subscribe(s => {
-    if (s.error && s.error !== lastSyncError) reportError('sync', s.error, { signedIn: Boolean(s.user) });
+    if (s.error && s.error !== lastSyncError) reportError('sync', s.errorDetail ?? s.error, { signedIn: Boolean(s.user) });
     lastSyncError = s.error;
   });
 
