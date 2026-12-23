@@ -3,7 +3,10 @@
 //
 //  - a hard timeout per attempt (Promise.race rather than an AbortSignal:
 //    the native CapacitorHttp fetch ignores signals), with the timer always
-//    cleared so finished requests don't leave timers behind;
+//    cleared so finished requests don't leave timers behind. The body has its
+//    own limit: a connection that drops halfway through an answer would
+//    otherwise leave the caller (and everyone sharing the request) waiting
+//    forever;
 //  - retries with exponential backoff + jitter, only for failures that can
 //    plausibly succeed on a second try (network errors, timeouts, 408/425/
 //    429/5xx) - a 404 or 403 fails fast;
@@ -49,7 +52,7 @@ const CACHE_MAX_ENTRIES = 150;
 let active = 0;
 const waiting: (() => void)[] = [];
 
-async function withSlot<T>(task: () => Promise<T>): Promise<T> {
+async function withSlot<T>(task: () => T | Promise<T>): Promise<T> {
   if (active >= MAX_CONCURRENT) {
     // The finishing request hands its slot straight over (active stays the same), so a request
     // arriving between the hand-over and the waiter resuming cannot take it too and exceed the cap.
@@ -96,18 +99,48 @@ function backoffDelay(attempt: number, retryAfter: string | null): number {
   return exp / 2 + Math.random() * (exp / 2);
 }
 
-// Aborts the underlying request on the web as well; the native fetch ignores signals.
-export function fetchTimed(url: string, init?: RequestInit, ms = DEFAULT_TIMEOUT_MS): Promise<Response> {
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+/** Rejects after `ms`, aborting `controller` so the connection is released on the web as well. */
+function withDeadline<T>(work: Promise<T>, ms: number, url: string, controller: AbortController | null): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      controller?.abort();
+      // Rejected first, so the caller sees a timeout and not the abort it causes.
       reject(new Error(`request timed out after ${ms}ms: ${url}`));
+      controller?.abort();
     }, ms);
   });
-  return Promise.race([fetch(url, { ...init, signal: init?.signal ?? controller?.signal }), timeout])
-    .finally(() => clearTimeout(timer));
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
+
+/** A controller that also aborts when the caller's own signal does. */
+function linkedController(signal?: AbortSignal | null): { controller: AbortController | null; unlink: () => void } {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  if (!controller || !signal) return { controller, unlink: () => undefined };
+  const abort = () => controller.abort();
+  if (signal.aborted) abort(); else signal.addEventListener('abort', abort, { once: true });
+  return { controller, unlink: () => signal.removeEventListener('abort', abort) };
+}
+
+// Aborts the underlying request on the web as well; the native fetch ignores signals. Only the wait
+// for the response is timed: the caller reads the body (request() times that too).
+export function fetchTimed(url: string, init?: RequestInit, ms = DEFAULT_TIMEOUT_MS): Promise<Response> {
+  const { controller } = linkedController(init?.signal);
+  return withDeadline(fetch(url, { ...init, signal: controller?.signal }), ms, url, controller);
+}
+
+const hasNoBody = (status: number) => status === 204 || status === 205 || status === 304;
+
+/** One attempt, body included: what it returns can be read without touching the network again. */
+async function fetchWhole(url: string, init: RequestInit | undefined, ms: number): Promise<Response> {
+  const { controller, unlink } = linkedController(init?.signal);
+  try {
+    const res = await withDeadline(fetch(url, { ...init, signal: controller?.signal }), ms, url, controller);
+    if (!res.ok || hasNoBody(res.status)) return res;
+    const body = await withDeadline(res.arrayBuffer(), ms, url, controller);
+    return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+  } finally {
+    unlink();
+  }
 }
 
 /** What the app is told about a request that failed for good (after its retries). */
@@ -134,7 +167,7 @@ function notifyFailure(url: string, failure: unknown, attempts: number): void {
   } catch { /* a listener must not change the result */ }
 }
 
-// Resolves with an ok Response or throws (HttpError for a non-ok status).
+// Resolves with an ok Response, its body already received, or throws (HttpError for a non-ok status).
 export async function request(url: string, init?: RequestInit, policy: RequestPolicy = {}): Promise<Response> {
   const timeoutMs = policy.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const retries = policy.retries ?? DEFAULT_RETRIES;
@@ -146,7 +179,11 @@ export async function request(url: string, init?: RequestInit, policy: RequestPo
     let retryAfter: string | null = null;
     let failure: unknown;
     try {
-      const res = await withSlot(() => fetchTimed(url, init, timeoutMs));
+      const res = await withSlot(() => {
+        // Cancelled while waiting for a slot: do not send it.
+        if (signal?.aborted) throw abortError();
+        return fetchWhole(url, init, timeoutMs);
+      });
       if (res.ok) return res;
       failure = new HttpError(res.status, url);
       if (!isRetryableStatus(res.status)) throw failure;
