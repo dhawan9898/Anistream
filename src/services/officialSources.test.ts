@@ -33,6 +33,16 @@ test('only working streaming links are kept, in-app ones first', () => {
   assert.deepEqual(officialSourcesFrom(undefined), []);
 });
 
+test('in India the India channel comes first, and a channel front page is left out', () => {
+  const links = [
+    { site: 'YouTube', url: 'https://www.youtube.com/@onepieceofficial', type: 'STREAMING' },
+    { site: 'YouTube', url: `https://www.youtube.com/playlist?list=${list}A`, type: 'STREAMING', notes: 'Muse Asia' },
+    { site: 'YouTube', url: `https://www.youtube.com/playlist?list=${list}B`, type: 'STREAMING', notes: 'Muse India' }
+  ];
+  assert.deepEqual(officialSourcesFrom(links, 'IN').map(s => s.note), ['Muse India', 'Muse Asia']);
+  assert.deepEqual(officialSourcesFrom(links, 'SG').map(s => s.note), ['Muse Asia', 'Muse India']);
+});
+
 test('a playlist resumes at its episode, and a barely started one from the top', () => {
   const s = { playlistId: list };
   saveYouTubePlace(s, { index: 0, seconds: 12, duration: 1400 });

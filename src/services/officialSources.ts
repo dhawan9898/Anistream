@@ -39,8 +39,16 @@ export function youTubeSourceOf(address: string): YouTubeSource | null {
   return id && /^[\w-]{11}$/.test(id) ? { videoId: id } : null;
 }
 
-/** The working streaming links, those that play in the app first, each address once. */
-export function officialSourcesFrom(links: Array<AniListExternalLink | null> | null | undefined): OfficialSource[] {
+const isYouTube = (url: string) => { try { return YOUTUBE_HOSTS.has(new URL(url).hostname); } catch { return false; } };
+/** The viewer's country, "IN" from "te-IN"; India when the language tag names none. */
+const deviceRegion = () => globalThis.navigator?.language?.match(/[-_]([A-Za-z]{2})\b/)?.[1]?.toUpperCase() ?? 'IN';
+
+/**
+ * The working streaming links, each address once: those that play in the app first, and in India a
+ * licensor's India channel (Muse India) before its others. A YouTube channel's front page is left out:
+ * it does not lead to the series.
+ */
+export function officialSourcesFrom(links: Array<AniListExternalLink | null> | null | undefined, region = deviceRegion()): OfficialSource[] {
   const seen = new Set<string>();
   const out: OfficialSource[] = [];
   for (const link of links ?? []) {
@@ -49,9 +57,12 @@ export function officialSourcesFrom(links: Array<AniListExternalLink | null> | n
     if (!/^https:\/\//i.test(url) || seen.has(url)) continue;
     seen.add(url);
     const note = [link.notes, link.language].filter(Boolean).join(' • ') || undefined;
-    out.push({ name: link.site, url, note, youTube: youTubeSourceOf(url) ?? undefined });
+    const youTube = youTubeSourceOf(url) ?? undefined;
+    if (!youTube && isYouTube(url)) continue;
+    out.push({ name: link.site, url, note, youTube });
   }
-  return out.sort((a, b) => Number(!!b.youTube) - Number(!!a.youTube));
+  const rank = (s: OfficialSource) => (s.youTube ? 2 : 0) + (region === 'IN' && /\bindia\b/i.test(s.note ?? '') ? 1 : 0);
+  return out.sort((a, b) => rank(b) - rank(a));
 }
 
 // ---- where the viewer stopped ---------------------------------------------------------------------
