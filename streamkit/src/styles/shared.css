@@ -400,10 +400,6 @@ input:focus-visible {
   max-width: 90%;
 }
 
-.hero-play { flex: 1; background: #fff; color: #000; }
-
-.hero-list { padding: 0 16px; color: #fff; }
-
 .hero-dots {
   position: absolute;
   left: 0;

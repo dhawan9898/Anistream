@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef, useMemo, useSyncExternalStore } from 'react';
-import { Play, ChevronRight, ChevronDown, RefreshCw } from 'lucide-react';
+import { ChevronDown, RefreshCw } from 'lucide-react';
 import { getTrendingAnime, refreshBrowsePages, type AnimeItem } from '../providers/aniCliCore';
 import { getWatchHistory, isEpisodeFinished, subscribeLibraryChanges, type WatchHistoryItem } from '../services/historyService';
-import { FadeImage } from 'streamkit/ui/FadeImage.tsx';
+import { RailSection, RailSkeleton, ResumeCard } from 'streamkit/ui/Rail.tsx';
 import { clearGenrePages, DEFAULT_GENRES, getAnimeByGenre, getAnimeDetails, getGenres, type Genre } from '../providers/catalogService';
 import { blendRecommendations } from 'streamkit/core/recommend.ts';
 import { genreAffinity, historyEngagement, strongestSeeds } from '../services/forYou';
@@ -19,7 +19,6 @@ import { getEpisodes } from '../providers/aniCliCore';
 import { getUpcomingAnime, type UpcomingAnime } from '../providers/catalogService';
 import { checkNewEpisodes, type EpisodeWatermark } from '../services/forYou';
 import { openPreview } from '../services/previewService';
-import { pressable } from '../components/pressable';
 
 // Genres that get their own rail on the home screen, Netflix-style.
 // Newest episode seen per show, for New Episodes (see checkNewEpisodes).
@@ -27,6 +26,8 @@ const WATERMARK_KEY = 'anistream:episode-watermarks';
 const HOME_ROW_GENRES = ['action', 'romance', 'comedy', 'fantasy', 'isekai'];
 // Scroll distance after which the hero is mostly gone and the top bar turns solid.
 const HERO_SCROLL_PX = 280;
+// Poster width in the rows.
+const TILE_W = 124;
 
 // One horizontally scrolling genre rail with a "See all" link into the
 // full genre page.
@@ -40,7 +41,7 @@ const GenreRow: React.FC<{
   title?: string;
 }> = ({ genre, onSelectAnime, onSeeAll, refreshKey, title }) => {
   const [items, setItems] = useState<AnimeItem[] | null>(null);
-  const rootRef = useRef<HTMLDivElement | null>(null);
+  const rootRef = useRef<HTMLElement | null>(null);
   // Rails are only fetched once they are near the screen, so opening the app
   // doesn't fire a request per rail while most are far below the fold.
   const [near, setNear] = useState(false);
@@ -68,40 +69,19 @@ const GenreRow: React.FC<{
   if (items && items.length === 0) return null;
 
   return (
-    <div ref={rootRef} style={{ padding: '18px 0 4px 0' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 20px', marginBottom: '10px' }}>
-        <h2 style={{ fontSize: '17px', fontWeight: 700, color: 'var(--text-primary)' }}>{title ?? `${genre.name} Anime`}</h2>
-        <button
-          onClick={() => { hapticLight(); onSeeAll(); }}
-          aria-label={`See all ${title ?? `${genre.name} Anime`}`}
-          className="interactive"
-          style={{ background: 'none', border: 'none', color: 'var(--text-secondary)', fontSize: '13px', fontWeight: 600, display: 'flex', alignItems: 'center' }}
-        >
-          <span>See all</span>
-          <ChevronRight size={16} aria-hidden="true" />
-        </button>
-      </div>
-      <div className="rail" style={{ gap: '12px', padding: '0 20px 8px 20px' }}>
-        {items
-          ? items.map(anime => (
-              <PosterCard key={anime.id} anime={anime} width={118} onSelect={onSelectAnime} />
-            ))
-          : Array.from({ length: 5 }).map((_, i) => (
-              <div key={i} className="skeleton" style={{ flex: '0 0 118px', height: '168px', borderRadius: 'var(--radius-md)' }} />
-            ))}
-      </div>
-    </div>
+    <RailSection ref={rootRef} title={title ?? `${genre.name} Anime`} onSeeAll={() => { hapticLight(); onSeeAll(); }}>
+      {items
+        ? items.map(anime => <PosterCard key={anime.id} anime={anime} width={TILE_W} onSelect={onSelectAnime} />)
+        : <RailSkeleton width={TILE_W} />}
+    </RailSection>
   );
 };
 
 // A rail of titles picked from the viewer's history (Because You Watched, Top Picks for You).
 const PersonalRail: React.FC<{ title: string; items: AnimeItem[]; onSelectAnime: (anime: AnimeItem) => void; badgeOf?: (anime: AnimeItem) => string | undefined }> = ({ title, items, onSelectAnime, badgeOf }) => (
-  <div style={{ padding: '18px 0 4px 0' }}>
-    <h2 style={{ fontSize: '17px', fontWeight: 700, color: 'var(--text-primary)', padding: '0 20px', marginBottom: '10px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</h2>
-    <div className="rail" style={{ gap: '12px', padding: '0 20px 8px 20px' }}>
-      {items.map(anime => <PosterCard key={anime.id} anime={anime} width={118} onSelect={onSelectAnime} badge={badgeOf?.(anime)} />)}
-    </div>
-  </div>
+  <RailSection title={title}>
+    {items.map(anime => <PosterCard key={anime.id} anime={anime} width={TILE_W} onSelect={onSelectAnime} badge={badgeOf?.(anime)} />)}
+  </RailSection>
 );
 
 interface ForYou {
@@ -113,7 +93,7 @@ interface ForYou {
 
 interface HomeScreenProps {
   onSelectAnime: (anime: AnimeItem) => void;
-  onResumeEpisode: (history: WatchHistoryItem) => void;
+  onResumeEpisode: (history: WatchHistoryItem, rect?: DOMRect) => void;
   onOpenSearch: () => void;
   onSelectGenre: (genre: Genre) => void;
   // True while a player covers this screen.
@@ -150,8 +130,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const pullStart = useRef<number | null>(null);
   const PULL_TRIGGER = 64;
 
-  // The top bar is a dark fade while it sits over the hero art; once the hero has scrolled away it
-  // takes the theme's own background, so the Light theme gets a light bar (and readable wordmark).
+  // The top bar is clear over the hero art, and takes the page's background once that has scrolled away.
   const [barSolid, setBarSolid] = useState(false);
   const onScroll = (e: React.UIEvent<HTMLDivElement>) => {
     const solid = e.currentTarget.scrollTop > HERO_SCROLL_PX;
@@ -346,51 +325,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       >
         <RefreshCw size={18} />
       </div>
-      {/* Top Mobile Bar */}
-      <div 
-        style={{
-          position: 'sticky',
-          top: 0,
-          zIndex: 40,
-          // Gradient only, no blur (same bar as CineStream): a blurred sticky bar re-renders the
-          // whole feed under it on every scroll frame.
-          background: barSolid ? 'rgba(var(--bg-main-rgb), 0.96)' : 'linear-gradient(180deg, rgba(9,9,15,0.94) 0%, rgba(9,9,15,0.72) 70%, transparent 100%)',
-          boxShadow: barSolid ? '0 1px 0 var(--border-subtle)' : 'none',
-          padding: 'calc(var(--safe-top) + 12px) 20px 8px 20px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between'
-        }}
-      >
-        <span style={{ fontSize: '24px', fontWeight: 900, letterSpacing: '-0.8px', textShadow: barSolid ? 'none' : '0 2px 14px rgba(0,0,0,0.7)', userSelect: 'none' }}>
-          <span style={{ color: '#ff2d3b' }}>ANI</span>
-          <span style={{ color: barSolid ? 'var(--text-primary)' : '#ffffff' }}>STREAM</span>
-        </span>
-
-        {/* Sits on the hero banner image, so it keeps the dark look regardless
-            of app theme (same reasoning as the hero text below). */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <button
-            onClick={() => { hapticLight(); setPickerOpen(true); }}
-            className={`interactive ${barSolid ? 'glass-pill' : 'glass-pill-dark'}`}
-            style={{
-              padding: '8px 14px',
-              borderRadius: 'var(--radius-pill)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              color: barSolid ? 'var(--text-primary)' : '#fff',
-              fontSize: '13px',
-              fontWeight: 600,
-              boxShadow: '0 4px 14px rgba(0,0,0,0.35)'
-            }}
-          >
+      {/* No blur here: a blurred sticky bar re-renders the whole feed under it on every scroll frame. */}
+      <header className={`home-bar${barSolid ? ' solid' : ''}`}>
+        <span className="wordmark"><b>ANI</b>STREAM</span>
+        <div className="home-bar-actions">
+          <button onClick={() => { hapticLight(); setPickerOpen(true); }} className="interactive btn-ghost">
             <span>Categories</span>
-            <ChevronDown size={15} />
+            <ChevronDown size={15} aria-hidden="true" />
           </button>
           <AccountAvatarButton size={40} />
         </div>
-      </div>
+      </header>
 
       {/* Featured titles - swipeable, auto-advancing (Netflix hero) */}
       {trendingError ? (
@@ -404,123 +349,31 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <HeroCarousel items={trending} onSelect={onSelectAnime} paused={paused} />
       )}
 
-      {/* Continue Watching Section */}
       {history.length > 0 && (
-        <div style={{ padding: '24px 20px 8px 20px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
-            <h2 style={{ fontSize: '18px', fontWeight: 800, color: 'var(--text-primary)', letterSpacing: '-0.3px' }}>Continue Watching</h2>
-            <span style={{ fontSize: '12px', color: 'var(--text-secondary)', fontWeight: 600 }}>{history.length} {history.length === 1 ? 'title' : 'titles'}</span>
-          </div>
-
-          <div className="rail" style={{ gap: '14px', paddingBottom: '12px' }}>
-            {history.map((item) => {
-              const progressPct = Math.min(100, Math.round((item.currentTime / (item.duration || 1)) * 100));
-              const finished = isEpisodeFinished(item);
-              const minutesLeft = Math.max(1, Math.round((item.duration - item.currentTime) / 60));
-              return (
-                <div
-                  key={`${item.animeId}-${item.episodeId}`}
-                  {...pressable(`Resume ${item.animeTitle}, episode ${item.episodeNumber}`, () => { hapticMedium(); onResumeEpisode(item); })}
-                  className="interactive card-bouncy glass-panel"
-                  style={{
-                    flex: '0 0 214px',
-                    borderRadius: 'var(--radius-md)',
-                    overflow: 'hidden',
-                    position: 'relative'
-                  }}
-                >
-                  <div style={{ position: 'relative', height: '116px' }}>
-                    <FadeImage
-                      src={item.poster}
-                      alt={item.animeTitle}
-                      loading="lazy"
-                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                    />
-                    <div style={{
-                      position: 'absolute',
-                      inset: 0,
-                      background: 'linear-gradient(180deg, rgba(0,0,0,0.1) 0%, rgba(0,0,0,0.78) 100%)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center'
-                    }}>
-                      <div style={{
-                        width: '38px',
-                        height: '38px',
-                        borderRadius: '50%',
-                        backgroundColor: 'rgba(15,15,20,0.7)',
-                        WebkitBackdropFilter: 'blur(10px)',
-                        backdropFilter: 'blur(10px)',
-                        border: '1.5px solid rgba(255,255,255,0.3)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        boxShadow: '0 4px 12px rgba(0,0,0,0.45)'
-                      }}>
-                        <Play size={16} fill="#fff" color="#fff" style={{ marginLeft: '2px' }} />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Sleek Apple-style progress bar */}
-                  <div style={{ width: '100%', height: '3.5px', backgroundColor: 'rgba(255,255,255,0.15)' }}>
-                    <div style={{
-                      width: `${progressPct}%`,
-                      height: '100%',
-                      background: 'var(--accent-bar)',
-                      boxShadow: '0 0 8px var(--accent-shadow)'
-                    }} />
-                  </div>
-
-                  <div style={{ padding: '12px 14px' }}>
-                    <h4 style={{
-                      fontSize: '13px',
-                      fontWeight: 700,
-                      color: 'var(--text-primary)',
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis'
-                    }}>
-                      {item.animeTitle}
-                    </h4>
-                    <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-                      {finished
-                        ? `Finished E${item.episodeNumber} · Up next`
-                        : `E${item.episodeNumber} · ${minutesLeft}m left`}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+        <RailSection title="Continue Watching">
+          {history.map(item => {
+            const minutesLeft = Math.max(1, Math.round((item.duration - item.currentTime) / 60));
+            return (
+              <ResumeCard
+                key={`${item.animeId}-${item.episodeId}`}
+                title={item.animeTitle}
+                meta={isEpisodeFinished(item) ? `Finished E${item.episodeNumber} · Up next` : `E${item.episodeNumber} · ${minutesLeft}m left`}
+                percent={(item.currentTime / (item.duration || 1)) * 100}
+                image={{ src: item.poster }}
+                label={`Resume ${item.animeTitle}, episode ${item.episodeNumber}`}
+                onOpen={rect => { hapticMedium(); onResumeEpisode(item, rect); }}
+              />
+            );
+          })}
+        </RailSection>
       )}
 
-      {/* Popular Anime - first rail, same horizontal row style as the
-          genre rails below it */}
       {(loadingTrending || trending.length > 0) && (
-        <div style={{ padding: '18px 0 4px 0' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 20px', marginBottom: '10px' }}>
-            <h2 style={{ fontSize: '17px', fontWeight: 700, color: 'var(--text-primary)' }}>Popular Anime</h2>
-            <button
-              onClick={onOpenSearch}
-              className="interactive"
-              style={{ background: 'none', border: 'none', color: 'var(--text-secondary)', fontSize: '13px', fontWeight: 600, display: 'flex', alignItems: 'center' }}
-            >
-              <span>See all</span>
-              <ChevronRight size={16} />
-            </button>
-          </div>
-          <div className="rail" style={{ gap: '10px', padding: '0 20px 6px 20px' }}>
-            {loadingTrending
-              ? Array.from({ length: 5 }).map((_, i) => (
-                  <div key={i} className="skeleton" style={{ flex: '0 0 112px', height: '162px', borderRadius: '4px' }} />
-                ))
-              : trending.map(anime => (
-                  <PosterCard key={anime.id} anime={anime} width={112} onSelect={onSelectAnime} />
-                ))}
-          </div>
-        </div>
+        <RailSection title="Popular Anime" onSeeAll={onOpenSearch}>
+          {loadingTrending
+            ? <RailSkeleton width={TILE_W} />
+            : trending.map(anime => <PosterCard key={anime.id} anime={anime} width={TILE_W} onSelect={onSelectAnime} />)}
+        </RailSection>
       )}
 
       {newEpisodes.length > 0 && (

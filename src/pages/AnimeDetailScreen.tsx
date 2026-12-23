@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { ArrowLeft, Play, Bookmark, Check, Loader2, ChevronDown } from 'lucide-react';
 import { CategoryPicker, type CategorySection } from 'streamkit/ui/CategoryPicker.tsx';
+import { Ambient } from 'streamkit/ui/Ambient.tsx';
 import { FadeImage } from 'streamkit/ui/FadeImage.tsx';
 import { ErrorState } from 'streamkit/ui/ErrorState.tsx';
 import { getEpisodes, type AnimeItem, type EpisodeItem } from '../providers/aniCliCore';
@@ -341,117 +342,58 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
   ].filter(Boolean);
 
   return (
-    <div className="screen-scroll" style={{ paddingBottom: '40px', position: 'relative' }}>
-      {/* Backdrop */}
-      <div style={{ position: 'relative', width: '100%', height: 'clamp(250px, 36vh, 380px)' }}>
-        <FadeImage
-          src={shown.banner || shown.poster}
-          alt=""
-          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-        />
-        <div style={{
-          position: 'absolute',
-          inset: 0,
-          background: 'linear-gradient(180deg, rgba(8,9,14,0.55) 0%, rgba(8,9,14,0.82) 70%, var(--bg-main) 100%)'
-        }} />
-        <div style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          right: 0,
-          padding: 'calc(var(--safe-top) + 12px) 20px 0 20px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          zIndex: 20
-        }}>
+    <div className="screen-scroll detail-screen">
+      <Ambient image={shown.banner || shown.poster} />
+      <div className="detail-topbar">
+        <button onClick={handleBack} className="interactive detail-icon-btn" aria-label="Back">
+          <ArrowLeft size={20} />
+        </button>
+        {/* Appears once the big title has scrolled away. */}
+        <span className="detail-topbar-title" aria-hidden="true" data-title={shown.title} />
+        {resolved && Capacitor.isNativePlatform() && (
+          // The manga of this title in MangaPill (the sibling app), when it is installed.
           <button
-            onClick={handleBack}
-            className="interactive glass-pill-dark"
-            aria-label="Back"
-            style={{
-              width: '42px',
-              height: '42px',
-              borderRadius: 'var(--radius-pill)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              boxShadow: '0 4px 14px rgba(0,0,0,0.45)'
+            onClick={() => {
+              hapticSelection();
+              CrossApp.open({ url: mangaSearchLink(shown.title) })
+                .then(r => { if (!r.opened) { setCrossNote('Install MangaPill to read the manga'); window.setTimeout(() => setCrossNote(null), 3500); } })
+                .catch(() => undefined);
             }}
+            className="interactive detail-icon-btn"
+            aria-label="Read the manga in MangaPill"
+            title="Read the manga"
           >
-            <ArrowLeft size={20} />
+            <BookOpen size={20} />
           </button>
-
-          {resolved && Capacitor.isNativePlatform() && (
-            // The manga of this title in MangaPill (the sibling app), when it is installed.
-            <button
-              onClick={() => {
-                hapticSelection();
-                CrossApp.open({ url: mangaSearchLink(shown.title) })
-                  .then(r => { if (!r.opened) { setCrossNote('Install MangaPill to read the manga'); window.setTimeout(() => setCrossNote(null), 3500); } })
-                  .catch(() => undefined);
-              }}
-              className="interactive glass-pill-dark"
-              aria-label="Read the manga in MangaPill"
-              title="Read the manga"
-              style={{ width: '42px', height: '42px', borderRadius: 'var(--radius-pill)', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 4px 14px rgba(0,0,0,0.45)', color: 'var(--text-primary)', marginLeft: 'auto', marginRight: '10px' }}
-            >
-              <BookOpen size={20} />
-            </button>
-          )}
-          {resolved && (
-            <button
-              onClick={handleBookmarkToggle}
-              className="interactive glass-pill-dark"
-              aria-label={isBookmarked ? "In My List" : "Add to My List"}
-              style={{
-                width: '42px',
-                height: '42px',
-                borderRadius: 'var(--radius-pill)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                boxShadow: isBookmarked ? '0 4px 16px var(--accent-shadow)' : '0 4px 14px rgba(0,0,0,0.45)',
-                background: isBookmarked ? 'var(--accent-gradient)' : undefined,
-                color: isBookmarked ? '#ffffff' : 'var(--text-primary)'
-              }}
-            >
-              <Bookmark size={20} fill={isBookmarked ? "#ffffff" : "none"} strokeWidth={2} />
-            </button>
-          )}
-        </div>
+        )}
+        {resolved && (
+          <button
+            onClick={handleBookmarkToggle}
+            className={`interactive detail-icon-btn${isBookmarked ? ' saved' : ''}`}
+            aria-label={isBookmarked ? "In My List" : "Add to My List"}
+          >
+            <Bookmark size={20} fill={isBookmarked ? 'currentColor' : 'none'} strokeWidth={2} />
+          </button>
+        )}
         {crossNote && (
-          <div role="status" style={{ position: 'absolute', top: 'calc(var(--safe-top) + 62px)', right: '20px', zIndex: 5, padding: '8px 12px', borderRadius: 'var(--radius-sm)', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', color: 'var(--text-primary)', fontSize: '12px', fontWeight: 600, boxShadow: 'var(--shadow-sm)' }}>
+          <div role="status" style={{ position: 'absolute', top: 'calc(var(--safe-top) + 66px)', right: '16px', padding: '8px 14px', borderRadius: 'var(--radius-pill)', background: 'var(--bg-surface)', color: 'var(--text-primary)', fontSize: '13px', fontWeight: 600, boxShadow: 'var(--shadow-sm)' }}>
             {crossNote}
           </div>
         )}
       </div>
+      <div className="detail-backdrop">
+        <FadeImage src={shown.banner || shown.poster} alt="" className="detail-backdrop-img" />
+        <div className="detail-backdrop-shade" />
+      </div>
 
-      <div style={{ padding: '0 20px', marginTop: '-74px', position: 'relative', zIndex: 10 }}>
-        {/* Poster + title */}
-        <div style={{ display: 'flex', gap: '16px', alignItems: 'flex-end', marginBottom: '16px' }}>
-          <div id="detail-poster-target" style={{ flexShrink: 0 }}>
-            <FadeImage
-              src={shown.poster}
-              alt={shown.title}
-              style={{
-                width: '108px',
-                height: '154px',
-                objectFit: 'cover',
-                borderRadius: 'var(--radius-md)',
-                boxShadow: 'var(--card-shadow-hover)',
-                border: '1px solid rgba(255, 255, 255, 0.16)',
-                display: 'block'
-              }}
-            />
+      <div className="detail-body">
+        <div className="detail-heading">
+          <div id="detail-poster-target" className="detail-poster-slot">
+            <FadeImage src={shown.poster} alt={shown.title} className="detail-poster" />
           </div>
-          <div style={{ flex: 1, paddingBottom: '4px', minWidth: 0 }}>
-            <h1 style={{ fontSize: '22px', fontWeight: 800, color: 'var(--text-primary)', lineHeight: '1.25', letterSpacing: '-0.3px' }}>
-              {shown.title}
-            </h1>
-            <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '6px', fontWeight: 600 }}>
-              {metaParts.join('  •  ')}
-            </div>
+          <div className="detail-heading-text">
+            <h1 className="detail-title">{shown.title}</h1>
+            <div className="detail-meta">{metaParts.join(' · ')}</div>
           </div>
         </div>
 
@@ -461,47 +403,19 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
           </div>
         ) : (
           <>
-            {/* Play / Resume - Apple style white pill button */}
             <button
               onClick={handlePlay}
               disabled={!resolved || (episodes.length === 0 && !history)}
-              className="interactive detail-play"
-              style={{
-                width: '100%',
-                padding: '13px',
-                borderRadius: 'var(--radius-md)',
-                background: '#ffffff',
-                border: 'none',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px',
-                color: '#000000',
-                fontSize: '15px',
-                fontWeight: 800,
-                marginBottom: '12px',
-                boxShadow: '0 8px 24px rgba(255, 255, 255, 0.18)',
-                // Drawn above the poster, whose drop shadow left a dark patch on this white button.
-                position: 'relative',
-                zIndex: 2,
-                opacity: !resolved || (episodes.length === 0 && !history) ? 0.6 : 1
-              }}
+              className="interactive btn-light detail-play"
             >
-              {loading && !history ? <Loader2 size={20} className="animate-spin" /> : <Play size={20} fill="#000" />}
+              {loading && !history ? <Loader2 size={20} className="animate-spin" /> : <Play size={20} fill="currentColor" />}
               <span>{playLabel}</span>
             </button>
 
             {history && history.duration > 0 && !upNext && !isEpisodeFinished(history) && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px' }}>
-                <div style={{ flex: 1, height: '3px', backgroundColor: 'rgba(127,127,127,0.35)', borderRadius: '2px' }}>
-                  <div style={{
-                    width: `${Math.min(100, (history.currentTime / history.duration) * 100)}%`,
-                    height: '100%',
-                    backgroundColor: 'var(--accent-primary)',
-                    borderRadius: '2px'
-                  }} />
-                </div>
-                <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+              <div className="detail-progress">
+                <div><i style={{ transform: `scaleX(${Math.min(1, history.currentTime / history.duration)})` }} /></div>
+                <span>
                   {Math.max(0, Math.round((history.duration - history.currentTime) / 60))}m remaining
                 </span>
               </div>
@@ -511,32 +425,17 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
 
         {/* Synopsis */}
         {description && (
-          <p
-            onClick={() => { hapticLight(); setExpanded(e => !e); }}
-            style={{
-              fontSize: '13px',
-              color: 'var(--text-primary)',
-              opacity: 0.85,
-              lineHeight: '1.5',
-              marginBottom: '8px',
-              display: expanded ? 'block' : '-webkit-box',
-              WebkitLineClamp: expanded ? undefined : 3,
-              WebkitBoxOrient: 'vertical',
-              overflow: 'hidden'
-            }}
-          >
+          <p onClick={() => { hapticLight(); setExpanded(e => !e); }} className={`detail-about${expanded ? ' open' : ''}`}>
             {description}
           </p>
         )}
         {genres.length > 0 && (
-          <p style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '14px' }}>
-            <span style={{ fontWeight: 700 }}>Genres: </span>{genres.join(', ')}
+          <p className="detail-genres">{genres.join(', ')}
           </p>
         )}
 
 
-        {/* Tabs - Apple segmented pill control */}
-        <div className="seg-track detail-tabs" style={{ marginBottom: '18px' }}>
+        <div className="seg-track">
           {tabs.map(t => {
             const active = activeTab === t.id;
             return (
@@ -544,7 +443,6 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
                 key={t.id}
                 onClick={() => { hapticLight(); setTab(t.id); }}
                 className={`interactive seg-pill ${active ? 'active' : ''}`}
-                style={{ padding: '8px 14px', fontSize: '13px' }}
               >
                 <span>{t.label}</span>
               </button>
@@ -565,14 +463,8 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
             {seasonMode && (
               <button
                 onClick={() => { hapticLight(); setSeasonPickerOpen(true); }}
-                className="interactive"
+                className="interactive picker-btn"
                 aria-haspopup="dialog"
-                style={{
-                  display: 'inline-flex', alignItems: 'center', gap: '12px', padding: '10px 14px',
-                  marginRight: '10px', marginBottom: '14px', background: 'var(--track-bg)',
-                  border: '1px solid var(--border-subtle)', borderRadius: '4px',
-                  color: 'var(--text-primary)', fontSize: '15px', fontWeight: 700
-                }}
               >
                 <span>{currentSeason?.seasonLabel || 'Seasons'}</span>
                 <ChevronDown size={18} />
@@ -596,21 +488,8 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
             {rangeCount > 1 && (
               <button
                 onClick={() => { hapticLight(); setPickerOpen(true); }}
-                className="interactive"
+                className="interactive picker-btn"
                 aria-haspopup="dialog"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '12px',
-                  padding: '10px 14px',
-                  marginBottom: '14px',
-                  background: 'var(--track-bg)',
-                  border: '1px solid var(--border-subtle)',
-                  borderRadius: '4px',
-                  color: 'var(--text-primary)',
-                  fontSize: '15px',
-                  fontWeight: 700
-                }}
               >
                 <span>{pickerLabel}</span>
                 <ChevronDown size={18} />
@@ -636,7 +515,7 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
             ) : loading ? (
               <EpisodeSkeleton />
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div className="tab-panel" style={{ display: 'flex', flexDirection: 'column' }}>
                 {/* Download the whole season (or the range shown), one episode after another. */}
                 {canDownload && playAnime && (() => {
                   const left = episodesToDownload(shown.id, listEpisodes, playMode);
@@ -652,7 +531,7 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
                       }}
                       disabled={!!bulk}
                       className="interactive glass-pill"
-                      style={{ alignSelf: 'flex-start', padding: '8px 14px', borderRadius: 'var(--radius-pill)', fontSize: '13px', fontWeight: 700, color: 'var(--text-primary)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                      style={{ alignSelf: 'flex-start', marginBottom: '8px', padding: '8px 14px', borderRadius: 'var(--radius-pill)', fontSize: '13px', fontWeight: 700, color: 'var(--text-primary)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                     >
                       <DownloadIcon size={15} aria-hidden="true" />
                       {bulk ? `Starting downloads ${bulk.done}/${bulk.total}…` : `Download ${left} episode${left === 1 ? '' : 's'}`}
@@ -709,17 +588,8 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
                           openEpisode(ep, !expanded);
                         }
                       }}
-                      className="interactive glass-panel"
+                      className={`media-row${expanded ? ' open' : ''}${watchState === 'finished' && !isLastWatched ? ' done' : ''}`}
                       aria-label={`Episode ${ep.number}${status ? `, ${status}` : ''}`}
-                      style={{
-                        borderRadius: 'var(--radius-md)',
-                        overflow: 'hidden',
-                        display: 'flex',
-                        gap: '14px',
-                        padding: '12px',
-                        alignItems: expanded ? 'flex-start' : 'center',
-                        opacity: watchState === 'finished' && !isLastWatched ? 0.7 : 1
-                      }}
                     >
                       <div
                         role="button"
@@ -727,40 +597,23 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
                         aria-label={`Play episode ${ep.number}`}
                         onClick={e => { e.stopPropagation(); play(); }}
                         onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); play(); } }}
-                        style={{ position: 'relative', width: '124px', height: '70px', borderRadius: 'var(--radius-sm)', overflow: 'hidden', flexShrink: 0, background: 'var(--track-bg)', cursor: 'pointer' }}>
-                        <FadeImage src={info?.thumbnail || shown.banner || shown.poster} alt="" loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                        <div style={{ position: 'absolute', inset: 0, backgroundColor: 'rgba(0,0,0,0.25)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                          <div style={{ width: '30px', height: '30px', borderRadius: '50%', backgroundColor: 'rgba(255,255,255,0.25)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                            <Play size={14} fill="#fff" color="#fff" style={{ marginLeft: '1px' }} />
-                          </div>
-                        </div>
-                        {watchState === 'partial' && (
-                          <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: '3px', backgroundColor: 'rgba(255,255,255,0.2)' }}>
-                            <div style={{ width: `${pct}%`, height: '100%', background: 'var(--accent-primary)' }} />
-                          </div>
-                        )}
+                        className="interactive media-row-thumb"
+                      >
+                        <FadeImage src={info?.thumbnail || shown.banner || shown.poster} alt="" loading="lazy" />
+                        <span className="play-mark"><Play size={14} fill="currentColor" /></span>
+                        {watchState === 'partial' && <span className="bar"><i style={{ transform: `scaleX(${pct / 100})` }} /></span>}
                       </div>
 
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <h3 style={{
-                          fontSize: '15px', fontWeight: 700, color: 'var(--text-primary)', letterSpacing: '-0.2px',
-                          ...(expanded ? {} : { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' as const, overflow: 'hidden' })
-                        }}>
-                          {ep.number}. {epTitle || `Episode ${ep.number}`}
-                        </h3>
+                      <div className="media-row-text">
+                        <h3>{ep.number}. {epTitle || `Episode ${ep.number}`}</h3>
                         {status && (
-                          <p style={{ fontSize: '12px', color: watchState === 'finished' ? 'var(--text-muted)' : 'var(--accent-primary)', marginTop: '3px', display: 'flex', alignItems: 'center', gap: '4px', fontWeight: 600 }}>
+                          <p className={`status${watchState === 'finished' ? '' : ' live'}`}>
                             {watchState === 'finished' && <Check size={12} />}
                             {status}
                           </p>
                         )}
                         {(info?.synopsis || extraSynopsis[ep.number] || expanded) && (
-                          <p style={{
-                            fontSize: '12px', lineHeight: 1.45, color: 'var(--text-secondary)', marginTop: '4px',
-                            ...(expanded ? {} : { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' as const, overflow: 'hidden' })
-                          }}>
-                            {info?.synopsis || extraSynopsis[ep.number] || 'No description available for this episode.'}
-                          </p>
+                          <p className="about">{info?.synopsis || extraSynopsis[ep.number] || 'No description available for this episode.'}</p>
                         )}
                       </div>
 
@@ -780,7 +633,7 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
         )}
 
         {settled && activeTab === 'collection' && (
-          <div className="grid-collection">
+          <div className="grid-collection tab-panel">
             {collection.map(item => (
               <PosterCard key={item.id} anime={item} caption={item.title} onSelect={onSelectAnime} />
             ))}
@@ -791,7 +644,7 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
           details === null ? (
             <div className="grid-collection">
               {Array.from({ length: 6 }).map((_, i) => (
-                <div key={i} className="skeleton" style={{ borderRadius: '4px', paddingTop: '145%' }} />
+                <div key={i} className="skeleton tile-skeleton" />
               ))}
             </div>
           ) : suggestions.length === 0 ? (
@@ -799,7 +652,7 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
               No suggestions found for this title.
             </p>
           ) : (
-            <div className="grid-collection">
+            <div className="grid-collection tab-panel">
               {suggestions.map(item => (
                 <PosterCard key={item.id} anime={item} onSelect={onSelectAnime} />
               ))}

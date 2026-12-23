@@ -7,6 +7,7 @@ import {
 } from '../services/historyService';
 import type { AnimeItem } from '../providers/aniCliCore';
 import { ConfirmModal } from 'streamkit/ui/ConfirmModal.tsx';
+import { PosterCard } from '../components/PosterCard';
 import { FadeImage } from 'streamkit/ui/FadeImage.tsx';
 import { DownloadsList } from '../components/DownloadsList';
 import { useDownloads } from '../services/useDownloads';
@@ -20,7 +21,7 @@ interface HistoryScreenProps {
   active: boolean;
   // Plays that episode, continuing from where it was left.
   onPlayHistoryItem: (history: WatchHistoryItem) => void;
-  onSelectAnime: (anime: AnimeItem) => void;
+  onSelectAnime: (anime: AnimeItem, rect?: DOMRect) => void;
   // Plays a downloaded episode (offline).
   onPlayDownload: (record: DownloadRecord) => void;
   // Empty lists offer a way to fill them: Home.
@@ -88,18 +89,8 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
   return (
     <div className="screen-scroll" style={{ paddingBottom: '108px' }}>
       {/* Top Header */}
-      <div style={{
-        position: 'sticky',
-        top: 0,
-        zIndex: 30,
-        backgroundColor: 'var(--bg-main)',
-        padding: 'calc(var(--safe-top) + 16px) 20px 14px 20px',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        borderBottom: '1px solid var(--border-subtle)'
-      }}>
-        <h1 style={{ fontSize: '22px', fontWeight: 800, color: 'var(--text-primary)' }}>My Library</h1>
+      <div className="screen-bar" style={{ justifyContent: 'space-between' }}>
+        <h1 className="screen-title">My Library</h1>
         
         {activeTab === 'history' && historyList.length > 0 && (
           <button
@@ -180,7 +171,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
               action={onBrowse ? { label: 'Find something to watch', onClick: onBrowse } : undefined}
             />
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div className="tab-panel" style={{ display: 'flex', flexDirection: 'column' }}>
               {historyList.map((item) => {
                 const progressPct = Math.min(100, Math.round((item.currentTime / (item.duration || 1)) * 100));
                 const finished = isEpisodeFinished(item);
@@ -188,50 +179,16 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
                   <div
                     key={`${item.animeId}-${item.episodeId}`}
                     {...pressable(`Play ${item.animeTitle}, episode ${item.episodeNumber}`, () => { hapticMedium(); onPlayHistoryItem(item); })}
-                    className="interactive card-bouncy glass-panel"
-                    style={{
-                      borderRadius: 'var(--radius-md)',
-                      overflow: 'hidden',
-                      display: 'flex',
-                      gap: '14px',
-                      padding: '12px',
-                      alignItems: 'center'
-                    }}
+                    className="interactive media-row"
                   >
-                    <div style={{ position: 'relative', width: '84px', height: '62px', borderRadius: 'var(--radius-sm)', overflow: 'hidden', flexShrink: 0 }}>
-                      <FadeImage src={item.poster} alt={item.animeTitle} loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                      <div style={{
-                        position: 'absolute',
-                        inset: 0,
-                        backgroundColor: 'rgba(0,0,0,0.35)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center'
-                      }}>
-                        <div style={{
-                          width: '28px',
-                          height: '28px',
-                          borderRadius: '50%',
-                          backgroundColor: 'rgba(255,255,255,0.25)',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center'
-                        }}>
-                          <Play size={13} fill="#fff" color="#fff" style={{ marginLeft: '1px' }} />
-                        </div>
-                      </div>
-                      <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: '3px', backgroundColor: 'rgba(255,255,255,0.2)' }}>
-                        <div style={{ width: `${progressPct}%`, height: '100%', background: 'var(--accent-bar)' }} />
-                      </div>
+                    <div className="media-row-thumb">
+                      <FadeImage src={item.poster} alt="" loading="lazy" />
+                      <span className="play-mark"><Play size={14} fill="currentColor" /></span>
+                      <span className="bar"><i style={{ transform: `scaleX(${progressPct / 100})` }} /></span>
                     </div>
-
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <h3 style={{ fontSize: '15px', fontWeight: 700, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', letterSpacing: '-0.2px' }}>
-                        {item.animeTitle}
-                      </h3>
-                      <p style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                        Episode {item.episodeNumber} • {finished ? 'Watched' : `${progressPct}% watched`}
-                      </p>
+                    <div className="media-row-text">
+                      <h3>{item.animeTitle}</h3>
+                      <p className="status">Episode {item.episodeNumber} · {finished ? 'Watched' : `${progressPct}% watched`}</p>
                     </div>
 
                     <button
@@ -266,41 +223,8 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
               action={onBrowse ? { label: 'Browse anime', onClick: onBrowse } : undefined}
             />
           ) : (
-            <div className="grid-posters">
-              {bookmarkedAnime.map((anime) => (
-                <div
-                  key={anime.id}
-                  {...pressable(`Open ${anime.title}`, () => onSelectAnime(anime))}
-                  className="interactive card-bouncy glass-panel"
-                  style={{
-                    borderRadius: 'var(--radius-md)',
-                    overflow: 'hidden',
-                    display: 'flex',
-                    flexDirection: 'column'
-                  }}
-                >
-                  <div style={{ position: 'relative', width: '100%', paddingTop: '140%', overflow: 'hidden' }}>
-                    <FadeImage
-                      src={anime.poster}
-                      alt={anime.title}
-                      loading="lazy"
-                      style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', objectFit: 'cover' }}
-                    />
-                  </div>
-                  <div style={{ padding: '12px 14px' }}>
-                    <h3 style={{
-                      fontSize: '14px',
-                      fontWeight: 700,
-                      color: 'var(--text-primary)',
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis'
-                    }}>
-                      {anime.title}
-                    </h3>
-                  </div>
-                </div>
-              ))}
+            <div className="grid-collection tab-panel">
+              {bookmarkedAnime.map(anime => <PosterCard key={anime.id} anime={anime} onSelect={onSelectAnime} />)}
             </div>
           )
         )}
