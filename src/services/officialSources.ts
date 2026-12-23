@@ -1,0 +1,86 @@
+// officialSources.ts - Where an anime can be watched officially: licensed services, and full series on
+// licensors' own YouTube channels (Muse Asia, Ani-One and others), from AniList's list of streaming links.
+//
+// A YouTube upload or playlist plays inside the app in YouTube's own player (streamkit/ui/YouTubePlayer.tsx),
+// as YouTube's terms require: its streams are never extracted. Every other service opens in its own app or site.
+import type { YouTubeSource } from 'streamkit/ui/YouTubePlayer.tsx';
+
+/** One AniList external link (MediaExternalLink), as received. */
+export interface AniListExternalLink {
+  url?: string | null;
+  site?: string | null;
+  type?: string | null;
+  language?: string | null;
+  notes?: string | null;
+  isDisabled?: boolean | null;
+}
+
+export interface OfficialSource {
+  /** The service, e.g. "Crunchyroll". */
+  name: string;
+  url: string;
+  /** Extra detail from AniList: a language, or a note such as the channel or the region. */
+  note?: string;
+  /** Set when it plays inside the app. */
+  youTube?: YouTubeSource;
+}
+
+const YOUTUBE_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be']);
+
+/** The upload or playlist an address points to; null for a channel page or anything that is not YouTube. */
+export function youTubeSourceOf(address: string): YouTubeSource | null {
+  let url: URL;
+  try { url = new URL(address); } catch { return null; }
+  if (!YOUTUBE_HOSTS.has(url.hostname)) return null;
+  // Mixes (RD...) are made up per viewer and cannot be embedded.
+  const list = url.searchParams.get('list');
+  if (list && /^(PL|UU|OL)[\w-]{10,}$/.test(list)) return { playlistId: list };
+  const id = url.hostname === 'youtu.be' ? url.pathname.slice(1) : url.pathname === '/watch' ? url.searchParams.get('v') : null;
+  return id && /^[\w-]{11}$/.test(id) ? { videoId: id } : null;
+}
+
+/** The working streaming links, those that play in the app first, each address once. */
+export function officialSourcesFrom(links: Array<AniListExternalLink | null> | null | undefined): OfficialSource[] {
+  const seen = new Set<string>();
+  const out: OfficialSource[] = [];
+  for (const link of links ?? []) {
+    if (link?.type !== 'STREAMING' || link.isDisabled || !link.site || !link.url) continue;
+    const url = link.url.replace(/^http:/i, 'https:');
+    if (!/^https:\/\//i.test(url) || seen.has(url)) continue;
+    seen.add(url);
+    const note = [link.notes, link.language].filter(Boolean).join(' • ') || undefined;
+    out.push({ name: link.site, url, note, youTube: youTubeSourceOf(url) ?? undefined });
+  }
+  return out.sort((a, b) => Number(!!b.youTube) - Number(!!a.youTube));
+}
+
+// ---- where the viewer stopped ---------------------------------------------------------------------
+
+const POSITIONS_KEY = 'anistream_youtube_positions_v1';
+const MAX_POSITIONS = 100;
+type Place = { index: number; seconds: number };
+
+const keyOf = (s: YouTubeSource) => ('playlistId' in s ? s.playlistId : s.videoId);
+
+function places(): Array<[string, Place]> {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(POSITIONS_KEY) || '[]');
+    return Array.isArray(v)
+      ? v.filter((p): p is [string, Place] => Array.isArray(p) && typeof p[0] === 'string' && typeof p[1]?.index === 'number' && typeof p[1]?.seconds === 'number')
+      : [];
+  } catch { return []; }
+}
+
+export function youTubePlace(source: YouTubeSource): Place | undefined {
+  return places().find(([id]) => id === keyOf(source))?.[1];
+}
+
+/** Remembers the episode and second reached. A finished video starts over; in a playlist the next one starts by itself. */
+export function saveYouTubePlace(source: YouTubeSource, at: { index: number; seconds: number; duration: number }): void {
+  const id = keyOf(source);
+  const rest = places().filter(([p]) => p !== id);
+  const ended = at.duration > 0 && at.seconds >= at.duration * 0.96;
+  const seconds = ended ? 0 : Math.floor(at.seconds);
+  const next = at.index > 0 || seconds > 30 ? [[id, { index: at.index, seconds }] as [string, Place], ...rest] : rest;
+  try { localStorage.setItem(POSITIONS_KEY, JSON.stringify(next.slice(0, MAX_POSITIONS))); } catch { /* storage unavailable */ }
+}

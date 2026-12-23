@@ -10,6 +10,7 @@
 // generic list, so it's only a last resort. Entries that came from AniList
 // carry an "al-" id and are matched to a real site entry by title
 // (resolveAnime) before they can be played.
+import { officialSourcesFrom, type AniListExternalLink, type OfficialSource } from '../services/officialSources.ts';
 import {
   decodeHtmlEntities,
   fetchSiteHtml,
@@ -51,6 +52,8 @@ export interface AnimeDetails {
   // seasonLabel. Drives the season switcher on the episode list.
   seasons: AnimeItem[];
   suggestions: AnimeItem[];
+  // Licensed services that stream it (services/officialSources.ts). Undefined: not known.
+  official?: OfficialSource[];
 }
 
 const GENRE_NAMES: [string, string][] = [
@@ -98,6 +101,7 @@ interface AniListMedia {
   isAdult?: boolean;
   relations?: { edges?: AniListRelationEdge[] | null } | null;
   recommendations?: { nodes?: AniListRecNode[] | null } | null;
+  externalLinks?: Array<AniListExternalLink | null> | null;
 }
 interface AniListRelationEdge { relationType?: string; node?: AniListMedia | null }
 interface AniListRecNode { rating?: number | null; mediaRecommendation?: AniListMedia | null }
@@ -533,6 +537,8 @@ interface AniListInfo {
   // Release-order sort key (year*12+month) per relation id.
   order: Map<string, number>;
   selfOrder?: number;
+  // Only for a close title match: a loose one may be another season, whose links would mislead.
+  official: OfficialSource[];
   // The matched entry itself, with its relations (the start of the season walk).
   self: AniListMedia;
 }
@@ -597,6 +603,7 @@ async function loadAniListInfo(anime: AnimeItem): Promise<AniListInfo | null | u
         ${MEDIA_FIELDS}
         relations { edges { relationType node { id type ${MEDIA_FIELDS} } } }
         ${REC_FIELDS}
+        externalLinks { url site type language notes isDisabled }
       }
     }`, { id: best.id });
     const media = data?.Media;
@@ -636,6 +643,7 @@ async function loadAniListInfo(anime: AnimeItem): Promise<AniListInfo | null | u
       recommendations,
       order,
       selfOrder: dateKey(media),
+      official: bestScore >= 2 ? officialSourcesFrom(media.externalLinks) : [],
       self: media
     };
   } catch (err) {
@@ -706,7 +714,8 @@ export function fillFromSaved(fresh: LoadedDetails, saved: LoadedDetails | null 
     genres: pick(fresh.genres, saved.genres),
     collection: pick(fresh.collection, saved.collection),
     seasons: pick(fresh.seasons, saved.seasons),
-    suggestions: pick(fresh.suggestions, saved.suggestions)
+    suggestions: pick(fresh.suggestions, saved.suggestions),
+    official: fresh.official ?? saved.official
   };
 }
 
@@ -723,7 +732,7 @@ async function loadDetailsOrSaved(anime: AnimeItem): Promise<AnimeDetails> {
     anime.dubCount ??= d.dubCount;
     return d;
   };
-  if (row && saved && (isOffline() || (saved.complete && Date.now() - row.savedAt < SAVED_FRESH_MS))) return withCounts(saved);
+  if (row && saved && (isOffline() || (saved.complete && saved.official && Date.now() - row.savedAt < SAVED_FRESH_MS))) return withCounts(saved);
 
   const load = loadAnimeDetails(anime).then(fresh => {
     const details = fillFromSaved(fresh, saved);
@@ -905,5 +914,7 @@ async function loadAnimeDetails(anime: AnimeItem): Promise<LoadedDetails> {
   // Never the title itself (Netflix doesn't list what you are looking at).
   const selfName = normalizeTitle(anime.title);
   collection = collection.filter(c => c.id !== anime.id && normalizeTitle(c.title) !== selfName);
-  return { description, genres, collection, seasons, suggestions, complete, subCount: anime.subCount, dubCount: anime.dubCount };
+  // AniList has no such title: known to have no links. Not reached: unknown.
+  const official = aniList === undefined ? undefined : aniList?.official ?? [];
+  return { description, genres, collection, seasons, suggestions, official, complete, subCount: anime.subCount, dubCount: anime.dubCount };
 }
