@@ -159,6 +159,7 @@ export function createPersistentCache(opts: PersistentCacheOptions): PersistentC
         resolve(db);
       };
       req.onerror = () => { forget(); resolve(null); };
+      req.onblocked = () => { forget(); resolve(null); };
     });
     return dbPromise;
   };
