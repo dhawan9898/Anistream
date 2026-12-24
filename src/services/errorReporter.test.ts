@@ -119,3 +119,157 @@ test('a server that never answers is given up on, and asked less and less often'
   assert.ok(asked >= 2 && asked <= 9, `asked ${asked} times in an hour`);
   assert.ok([...store.values()].some(v => v.includes('while away')), 'kept for later');
 });
+
+test('sanitize skips __proto__, constructor, prototype and drops expanded IDENTIFYING keys', async () => {
+  const { sent } = setup();
+  const ctx = JSON.parse('{"__proto__":{"polluted":true},"constructor":{"bad":1},"prototype":{"bad":2},"slug":"secret-show","animeTitle":"Secret Show","showName":"Other Show","rawStreamUrl":"https://cdn.example/secret.m3u8","provider":"ok"}') as Record<string, unknown>;
+  reportError('provider', new Error('Failed for Secret Show and Other Show'), ctx);
+  await flush();
+  const out = sent[0][0].context as Record<string, unknown>;
+  assert.equal(Object.prototype.hasOwnProperty.call(out, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(out, 'constructor'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(out, 'prototype'), false);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  assert.equal(out.slug, undefined);
+  assert.equal(out.animeTitle, undefined);
+  assert.equal(out.showName, undefined);
+  assert.equal(out.rawStreamUrl, undefined);
+  assert.equal(out.provider, 'ok');
+  assert.equal(sent[0][0].message, 'Failed for [title] and [title]');
+});
+
+test('408 and 429 are retried while 400 is dropped', async () => {
+  const store = new Map<string, string>();
+  const statuses = [408, 429, 201];
+  let calls = 0;
+  configureErrorReporter({
+    app: 'anistream', url: 'https://project.supabase.test', anonKey: 'k'.repeat(40), version: '1', device: 'test',
+    storage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => { store.set(k, v); }, removeItem: k => { store.delete(k); } },
+    fetchImpl: (async () => new Response('', { status: statuses[calls++] ?? 201 })) as typeof fetch
+  });
+  reportError('network', new Error('retry me'));
+  await flush();
+  assert.ok(store.get('anistream_error_queue')?.includes('retry me'), '408 keeps item queued');
+  await flush();
+  assert.ok(store.get('anistream_error_queue')?.includes('retry me'), '429 keeps item queued');
+  await flush();
+  assert.equal(store.get('anistream_error_queue'), undefined, '201 clears item');
+
+  // 400 is still dropped.
+  statuses.splice(0, statuses.length, 400);
+  calls = 0;
+  reportError('network', new Error('drop me'));
+  await flush();
+  assert.equal(store.get('anistream_error_queue'), undefined, '400 drops item');
+});
+
+test('flush removes sent items by reference so concurrent MAX_QUEUED trims keep new reports', async () => {
+  const store = new Map<string, string>();
+  const sent: Array<Array<{ message: string }>> = [];
+  let releaseFirst!: () => void;
+  let calls = 0;
+  configureErrorReporter({
+    app: 'anistream', url: 'https://project.supabase.test', anonKey: 'k'.repeat(40), version: '1', device: 'test',
+    storage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => { store.set(k, v); }, removeItem: k => { store.delete(k); } },
+    fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+      calls++;
+      sent.push(JSON.parse(String(init?.body)));
+      if (calls === 1) await new Promise<void>(resolve => { releaseFirst = resolve; });
+      return new Response('', { status: 201 });
+    }) as typeof fetch
+  });
+
+  // Seed 26 distinct errors (first flush takes 0..24).
+  for (let i = 0; i < 26; i++) reportError('error', new Error(`old-${String.fromCharCode(65 + i)}`));
+  const firstFlush = flush();
+  // While first flush is in-flight, push 50 new errors so MAX_QUEUED (60) trims old-A..old-P from the front.
+  for (let i = 0; i < 50; i++) reportError('error', new Error(`new-${String.fromCharCode(65 + (i % 26))}-${String.fromCharCode(97 + Math.floor(i / 26))}-${'x'.repeat(i + 1)}`));
+  releaseFirst();
+  await firstFlush;
+
+  // Flush remaining queue until empty and verify every new report survived.
+  for (let i = 0; i < 5; i++) await flush();
+  const allMessages = new Set(sent.flat().map(r => r.message));
+  assert.ok(allMessages.has('new-A-a-x'), 'first concurrent new report preserved');
+  assert.ok(allMessages.has(`new-X-b-${'x'.repeat(50)}`), 'last concurrent new report preserved');
+  assert.equal(sent.flat().filter(r => r.message.startsWith('new-')).length, 50, 'all 50 new reports delivered');
+});
+
+test('flush(true) enforces ~55KB keepalive limit and disables keepalive for oversized single item', async () => {
+  const store = new Map<string, string>();
+  const calls: Array<{ bodyBytes: number; count: number; keepalive?: boolean }> = [];
+  configureErrorReporter({
+    app: 'anistream', url: 'https://project.supabase.test', anonKey: 'k'.repeat(40), version: '1', device: 'test',
+    storage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => { store.set(k, v); }, removeItem: k => { store.delete(k); } },
+    fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+      const body = String(init?.body);
+      calls.push({ bodyBytes: Buffer.byteLength(body, 'utf8'), count: JSON.parse(body).length, keepalive: init?.keepalive });
+      return new Response('', { status: 201 });
+    }) as typeof fetch
+  });
+
+  // Multiple medium reports (>55KB total): shrinks batch to fit keepalive limit.
+  const bigChunk = 'a'.repeat(450);
+  for (let i = 0; i < 10; i++) {
+    const ctx: Record<string, unknown> = {};
+    for (let j = 0; j < 20; j++) ctx[`k${j}`] = `${'z'.repeat(j)}-${bigChunk}`;
+    reportError('provider', new Error(`big-${String.fromCharCode(65 + i)}`), ctx);
+  }
+  await flush(true);
+  assert.equal(calls[0].keepalive, true);
+  assert.ok(calls[0].bodyBytes <= 55 * 1024, `expected <= 55KB, got ${calls[0].bodyBytes}`);
+  assert.ok(calls[0].count < 10, 'batch was shrunk to stay under 55KB');
+
+  // Drain rest, then test a single item larger than 55KB.
+  for (let i = 0; i < 10; i++) await flush(true);
+  calls.length = 0;
+  const hugeCtx: Record<string, unknown> = {};
+  for (let j = 0; j < 35; j++) hugeCtx[`f${j}`] = Array.from({ length: 5 }, () => 'q'.repeat(450));
+  reportError('provider', new Error('single-huge'), hugeCtx);
+  await flush(true);
+  assert.equal(calls[0].count, 1);
+  assert.ok(calls[0].bodyBytes > 55 * 1024);
+  assert.equal(calls[0].keepalive, false, 'keepalive disabled for single oversized item');
+});
+
+test('_resetErrorReporterForTests resets retryDelay to RETRY_MIN_MS', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const makeFailing = () => {
+    const store = new Map<string, string>();
+    let asked = 0;
+    configureErrorReporter({
+      app: 'anistream', url: 'https://project.supabase.test', anonKey: 'k'.repeat(40), version: '1', device: 'test',
+      storage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => { store.set(k, v); }, removeItem: k => { store.delete(k); } },
+      fetchImpl: (async () => { asked++; return new Response('', { status: 500 }); }) as typeof fetch
+    });
+    return () => asked;
+  };
+
+  // Drive retryDelay upward across several failures.
+  const asked1 = makeFailing();
+  reportError('error', new Error('backoff-1'));
+  await flush(); // 30s -> 60s
+  await flush(); // 60s -> 120s
+  await flush(); // 120s -> 240s
+  assert.equal(asked1(), 3);
+
+  _resetErrorReporterForTests();
+  const asked2 = makeFailing();
+  reportError('error', new Error('backoff-2'));
+  await flush(); // should schedule next flush at 60s (2 * 30s), NOT 480s
+  assert.equal(asked2(), 1);
+  t.mock.timers.tick(59_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(asked2(), 1);
+  t.mock.timers.tick(1_000);
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(asked2(), 2, 'retryDelay was reset to RETRY_MIN_MS');
+});
+
+test('anonymous handles long path without backtracking', () => {
+  const path = '/' + 'a'.repeat(5000);
+  const start = Date.now();
+  const out = anonymous(`https://example.test${path}`);
+  assert.ok(Date.now() - start < 200);
+  assert.equal(out, 'https://example.test/#');
+});

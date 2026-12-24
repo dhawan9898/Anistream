@@ -13,7 +13,11 @@ const steps = [];
 
 async function get(url, referer, extra = {}) {
   const res = await fetch(url, { headers: { 'User-Agent': UA, Referer: referer, ...extra }, signal: AbortSignal.timeout(15000) });
-  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+  if (!res.ok) {
+    const error = new Error(`HTTP ${res.status} for ${new URL(url).hostname}`);
+    error.status = res.status;
+    throw error;
+  }
   return res.text();
 }
 
@@ -44,16 +48,27 @@ let embeds = [];
 
 const ok =
   (await step('home page', async () => {
-    const html = await get(`${host}/home`, `${host}/`);
-    titleIds = [...new Set([...html.matchAll(/data-id="(\d+)"/g)].map(m => m[1]))];
-    if (titleIds.length < 5) throw new Error(`only ${titleIds.length} titles found on ${host}/home`);
-    return `${titleIds.length} titles on ${host}`;
+    try {
+      const html = await get(`${host}/home`, `${host}/`);
+      titleIds = [...new Set([...html.matchAll(/data-id="(\d+)"/g)].map(m => m[1]))];
+      if (titleIds.length < 5) throw new Error(`only ${titleIds.length} titles found on ${new URL(host).hostname}`);
+      return `${titleIds.length} titles on ${new URL(host).hostname}`;
+    } catch (e) {
+      if (e.status) {
+        throw new Error(`site unreachable (HTTP ${e.status})`);
+      }
+      throw new Error(`site unreachable: ${e.message}`);
+    }
   })) &&
   (await step('episode list', async () => {
     for (const id of titleIds.slice(0, 6)) {
-      const html = JSON.parse(await get(`${host}/api/theme/episode/list/${id}`, `${host}/`)).html ?? '';
-      const ids = [...html.matchAll(/data-id="(\d+)"/g)].map(m => m[1]);
-      if (ids.length) { episodeId = ids[0]; return `title ${id}: ${ids.length} episodes`; }
+      try {
+        const html = JSON.parse(await get(`${host}/api/theme/episode/list/${id}`, `${host}/`)).html ?? '';
+        const ids = [...html.matchAll(/data-id="(\d+)"/g)].map(m => m[1]);
+        if (ids.length) { episodeId = ids[0]; return `title ${id}: ${ids.length} episodes`; }
+      } catch {
+        // try next
+      }
     }
     throw new Error('no title returned an episode list');
   })) &&
@@ -70,29 +85,90 @@ const ok =
   })) &&
   (await step('stream', async () => {
     const failures = [];
+    let hasEncrypted = false;
+    let has403 = false;
+
     for (const { type, url } of embeds) {
+      const serverHostname = new URL(url).hostname;
       try {
-        const html = await get(url, `${host}/`);
+        let html;
+        try {
+          html = await get(url, `${host}/`);
+        } catch (err) {
+          if (err.status === 403) {
+            has403 = true;
+          }
+          throw err;
+        }
         const origin = new URL(url).origin;
-        let src = decodePayload(html)?.src;
+        const payload = decodePayload(html);
+        let src = payload?.src;
+        let backupSrc = payload?.backup_src;
+
+        if (!src && backupSrc) {
+          src = backupSrc;
+        }
+
         if (!src) {
           const id = html.match(/data-id="(\d+)"/i)?.[1];
-          if (!id) throw new Error('player page has neither an inline payload nor a data-id');
-          const sources = JSON.parse(await get(`${origin}/stream/getSourcesNew?id=${id}`, url, { 'X-Requested-With': 'XMLHttpRequest' }));
-          src = sources.sources?.[0]?.file;
-          if (!src) throw new Error(sources.enc ? 'sources are encrypted (not checked here)' : 'no sources');
+          if (!id) {
+            if (payload && (payload.enc || payload.encrypted)) {
+              hasEncrypted = true;
+              throw new Error('encrypted source');
+            }
+            throw new Error('player page has neither an inline payload nor a data-id');
+          }
+          let sources;
+          try {
+            sources = JSON.parse(await get(`${origin}/stream/getSourcesNew?id=${id}`, url, { 'X-Requested-With': 'XMLHttpRequest' }));
+          } catch (err) {
+            if (err.status === 403) {
+              has403 = true;
+            }
+            throw err;
+          }
+          src = sources.sources?.[0]?.file || sources.backup_src;
+          if (!src) {
+            if (sources.enc) {
+              hasEncrypted = true;
+              throw new Error('encrypted source');
+            }
+            throw new Error('no sources');
+          }
         }
-        const playlist = await get(src, `${origin}/`);
+
+        // Try src, fallback to backupSrc if src fails with 403 or error
+        let playlist;
+        try {
+          playlist = await get(src, `${origin}/`);
+        } catch (err) {
+          if (err.status === 403) {
+            has403 = true;
+          }
+          if (backupSrc && backupSrc !== src) {
+            playlist = await get(backupSrc, `${origin}/`);
+          } else {
+            throw err;
+          }
+        }
+
         if (!playlist.trimStart().startsWith('#EXTM3U')) throw new Error('the stream address did not return a playlist');
-        return `${type} stream plays from ${new URL(url).hostname}`;
+        return `${type} stream plays from ${serverHostname}`;
       } catch (e) {
-        failures.push(`${new URL(url).hostname}: ${e instanceof Error ? e.message : e}`);
+        failures.push(`${serverHostname}: ${e instanceof Error ? e.message : e}`);
       }
     }
-    throw new Error(`no server gave a playable stream (${failures.join('; ')})`);
+
+    let summaryTag = 'site unreachable';
+    if (has403) {
+      summaryTag = 'CDN blocked (403)';
+    } else if (hasEncrypted) {
+      summaryTag = 'encrypted source';
+    }
+    throw new Error(`no server gave a playable stream (${summaryTag}) — details: ${failures.join('; ')})`);
   }));
 
 if (process.env.GITHUB_STEP_SUMMARY) {
-  appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## AniStream site check (${host})\n\n| | Step | Result |\n|---|---|---|\n${steps.map(s => `| ${s.ok ? '✅' : '❌'} | ${s.name} | ${s.detail} |`).join('\n')}\n`);
+  appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## AniStream site check (${new URL(host).hostname})\n\n| | Step | Result |\n|---|---|---|\n${steps.map(s => `| ${s.ok ? '✅' : '❌'} | ${s.name} | ${s.detail} |`).join('\n')}\n`);
 }
 process.exit(ok ? 0 : 1);

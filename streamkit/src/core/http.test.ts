@@ -2,7 +2,7 @@
 // runner; no extra dependencies). fetch is replaced with a scripted fake.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { request, getText, getJson, invalidateCache, HttpError } from './http.ts';
+import { request, getText, getJson, fetchTimed, invalidateCache, HttpError } from './http.ts';
 
 type Step = { status: number; body?: string; retryAfter?: string } | 'network-error' | 'hang';
 
@@ -163,17 +163,196 @@ test('a timed-out request is aborted even when the caller passed a signal', asyn
 });
 
 test('a request cancelled while waiting for a slot is never sent', async () => {
+  let open = true;
   const release: (() => void)[] = [];
   globalThis.fetch = ((url: string) => {
     calls.push(String(url));
+    if (!open) return Promise.resolve(new Response('ok'));
     return new Promise<Response>(resolve => release.push(() => resolve(new Response('ok'))));
   }) as typeof fetch;
   const busy = Array.from({ length: 6 }, (_, i) => request(`https://x.test/busy/${i}`));
   const controller = new AbortController();
   const waiting = request('https://x.test/late', { signal: controller.signal });
   controller.abort();
-  release.forEach(r => r());
+  open = false;
+  release.splice(0).forEach(r => r());
   await assert.rejects(waiting, (err: Error) => err.name === 'AbortError');
   await Promise.all(busy);
   assert.ok(!calls.includes('https://x.test/late'));
+});
+
+test('per-host limit isolates slow hosts and caps global concurrency at 8', async () => {
+  const perHost = new Map<string, number>();
+  const peakPerHost = new Map<string, number>();
+  let globalActive = 0;
+  let globalPeak = 0;
+  let slowOpen = true;
+  const releaseHostA: (() => void)[] = [];
+
+  globalThis.fetch = ((url: string) => {
+    const host = new URL(url).host;
+    const n = (perHost.get(host) ?? 0) + 1;
+    perHost.set(host, n);
+    peakPerHost.set(host, Math.max(peakPerHost.get(host) ?? 0, n));
+    globalActive++;
+    globalPeak = Math.max(globalPeak, globalActive);
+    const done = () => {
+      perHost.set(host, (perHost.get(host) ?? 1) - 1);
+      globalActive--;
+    };
+    if (host === 'slow.test') {
+      if (!slowOpen) return new Promise<Response>(resolve => setTimeout(() => { done(); resolve(new Response('slow')); }, 5));
+      return new Promise<Response>(resolve => releaseHostA.push(() => { done(); resolve(new Response('slow')); }));
+    }
+    return new Promise<Response>(resolve => setTimeout(() => { done(); resolve(new Response('fast')); }, 20));
+  }) as typeof fetch;
+
+  const slowJobs = Array.from({ length: 5 }, (_, i) => request(`https://slow.test/${i}`, undefined, { retries: 0 }));
+  // Give the slow host a moment to saturate its 3 slots.
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(perHost.get('slow.test'), 3);
+
+  // Other hosts proceed immediately without being starved by slow.test.
+  const otherJobs = ['b.test', 'c.test', 'd.test'].flatMap(h =>
+    Array.from({ length: 3 }, (_, i) => request(`https://${h}/${i}`, undefined, { retries: 0 }))
+  );
+  await Promise.all(otherJobs);
+  slowOpen = false;
+  releaseHostA.splice(0).forEach(r => r());
+  await Promise.all(slowJobs);
+
+  assert.ok(globalPeak <= 8, `global peak was ${globalPeak}`);
+  for (const [host, peak] of peakPerHost) {
+    assert.ok(peak <= 3, `host ${host} peak was ${peak}`);
+  }
+});
+
+test('per-host queue preserves FIFO order', async () => {
+  const started: string[] = [];
+  const releases: (() => void)[] = [];
+  globalThis.fetch = ((url: string) => {
+    started.push(url);
+    return new Promise<Response>(resolve => releases.push(() => resolve(new Response('ok'))));
+  }) as typeof fetch;
+
+  const jobs = Array.from({ length: 5 }, (_, i) => request(`https://fifo.test/${i}`, undefined, { retries: 0 }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(started, ['https://fifo.test/0', 'https://fifo.test/1', 'https://fifo.test/2']);
+  releases.shift()!();
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(started[3], 'https://fifo.test/3');
+  releases.shift()!();
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(started[4], 'https://fifo.test/4');
+  while (releases.length) releases.shift()!();
+  await Promise.all(jobs);
+});
+
+test('Retry-After supports HTTP-date, rejects whitespace/negative, caps 429 at 60s and 503 at 5s', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.UTC(2026, 0, 1, 0, 0, 0) });
+
+  const runCase = async (status: number, retryAfter: string, check: (firedAtMs: number) => void) => {
+    const times: number[] = [];
+    const start = Date.now();
+    globalThis.fetch = (() => {
+      times.push(Date.now() - start);
+      if (times.length === 1) return Promise.resolve(new Response('', { status, headers: { 'Retry-After': retryAfter } }));
+      return Promise.resolve(new Response('ok', { status: 200 }));
+    }) as typeof fetch;
+
+    const p = request(`https://retry.test/${status}/${encodeURIComponent(retryAfter)}`, undefined, { retries: 1 });
+    for (let i = 0; i < 65; i++) {
+      await Promise.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      if (times.length >= 2) break;
+      t.mock.timers.tick(1000);
+    }
+    assert.equal(await (await p).text(), 'ok');
+    check(times[1]);
+  };
+
+  await runCase(429, '120', dt => assert.equal(dt, 60_000, '429 capped at 60s'));
+  await runCase(503, '120', dt => assert.equal(dt, 5_000, '503 capped at 5s'));
+  await runCase(429, new Date(Date.now() + 12_000).toUTCString(), dt => assert.equal(dt, 12_000, 'HTTP-date parsed for 429'));
+  await runCase(503, '   ', dt => assert.ok(dt > 0 && dt <= 1_000, `whitespace Retry-After fell back to backoff (${dt}ms)`));
+  await runCase(503, '-5', dt => assert.ok(dt > 0 && dt <= 1_000, `negative Retry-After fell back to backoff (${dt}ms)`));
+});
+
+test('fetchTimed removes abort listener on resolve, reject, and timeout', async () => {
+  const makeTrackedController = () => {
+    const controller = new AbortController();
+    let adds = 0;
+    let removes = 0;
+    const origAdd = controller.signal.addEventListener.bind(controller.signal);
+    const origRemove = controller.signal.removeEventListener.bind(controller.signal);
+    controller.signal.addEventListener = ((...args: Parameters<AbortSignal['addEventListener']>) => {
+      adds++;
+      return origAdd(...args);
+    }) as AbortSignal['addEventListener'];
+    controller.signal.removeEventListener = ((...args: Parameters<AbortSignal['removeEventListener']>) => {
+      removes++;
+      return origRemove(...args);
+    }) as AbortSignal['removeEventListener'];
+    return { controller, counts: () => ({ adds, removes }) };
+  };
+
+  // Resolve
+  const c1 = makeTrackedController();
+  globalThis.fetch = (() => Promise.resolve(new Response('ok'))) as typeof fetch;
+  await fetchTimed('https://clean.test/ok', { signal: c1.controller.signal }, 50);
+  assert.deepEqual(c1.counts(), { adds: 1, removes: 1 });
+
+  // Reject
+  const c2 = makeTrackedController();
+  globalThis.fetch = (() => Promise.reject(new TypeError('boom'))) as typeof fetch;
+  await assert.rejects(fetchTimed('https://clean.test/err', { signal: c2.controller.signal }, 50));
+  assert.deepEqual(c2.counts(), { adds: 1, removes: 1 });
+
+  // Timeout
+  const c3 = makeTrackedController();
+  globalThis.fetch = (() => new Promise(() => {})) as typeof fetch;
+  await assert.rejects(fetchTimed('https://clean.test/to', { signal: c3.controller.signal }, 20), /timed out/);
+  assert.deepEqual(c3.counts(), { adds: 1, removes: 1 });
+});
+
+test('request shares one deadline across headers and body read', async () => {
+  globalThis.fetch = (() => new Promise<Response>(resolve => {
+    // Headers arrive after 55ms; body takes another 55ms (total 110ms > 80ms timeout, each half < 80ms).
+    setTimeout(() => {
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          setTimeout(() => {
+            c.enqueue(new TextEncoder().encode('late'));
+            c.close();
+          }, 55);
+        }
+      });
+      resolve(new Response(body, { status: 200 }));
+    }, 55);
+  })) as typeof fetch;
+
+  await assert.rejects(
+    request('https://deadline.test/shared', undefined, { timeoutMs: 80, retries: 0 }),
+    /timed out after 80ms/
+  );
+});
+
+test('request cancels unconsumed body on retryable non-ok response before retrying', async () => {
+  const events: string[] = [];
+  globalThis.fetch = (() => {
+    events.push(`fetch-${events.filter(e => e.startsWith('fetch')).length + 1}`);
+    if (events.length === 1) {
+      const body = new ReadableStream<Uint8Array>({
+        cancel() { events.push('cancel-1'); }
+      });
+      return Promise.resolve(new Response(body, { status: 503, headers: { 'Retry-After': '0' } }));
+    }
+    return Promise.resolve(new Response('ok', { status: 200 }));
+  }) as typeof fetch;
+
+  const res = await request('https://cancel-body.test/a', undefined, { retries: 1 });
+  assert.equal(await res.text(), 'ok');
+  assert.deepEqual(events, ['fetch-1', 'cancel-1', 'fetch-2']);
 });

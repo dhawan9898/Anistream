@@ -50,6 +50,8 @@ const FLUSH_DELAY_MS = 5_000;
 const SEND_TIMEOUT_MS = 10_000;
 const RETRY_MIN_MS = 30_000;
 const RETRY_MAX_MS = 15 * 60_000;
+const KEEPALIVE_MAX_BYTES = 55 * 1024;
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 let config: ErrorReporterConfig | null = null;
 let queue: Report[] = [];
@@ -68,14 +70,14 @@ export function scrubUrls(text: string): string {
 }
 
 // What names the title in the details callers pass along.
-const IDENTIFYING = /^(title|id|animeId|season|episode|episodeId|showId|name|query)$/i;
+const IDENTIFYING = /^(title|id|animeId|season|episode|episodeId|showId|name|query|slug|animeTitle|showName|rawStreamUrl)$/i;
 
 /**
  * A text without what was being watched: links and "site/path" keep the site and the plain words of
  * the path ("/3/tv/#/season/#"), and the titles in question are blanked.
  */
 export function anonymous(text: string, titles: string[] = []): string {
-  let out = scrubUrls(text).replace(/((?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?)((?:\/[^\s"'<>()|,]*)+)/gi, (whole: string, site: string, path: string, offset: number, all: string) => (
+  let out = scrubUrls(text).replace(/((?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?)(\/[^\s"'<>()|,]*)/gi, (whole: string, site: string, path: string, offset: number, all: string) => (
     // The app's own files, in a stack trace, stay readable.
     /\.(js|ts|tsx|java|kt)(:\d+)*$/.test(path) || /[\w$]/.test(all[offset - 1] ?? '') ? whole
       : site + path.split('/').map((part, i) => (!part || /^[a-z]{1,12}$/i.test(part) || (i === 1 && /^v?\d$/i.test(part)) ? part : '#')).join('/')
@@ -116,7 +118,7 @@ function sanitize(value: unknown, titles: string[], depth = 0): unknown {
   if (typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, 40)) {
-      if (IDENTIFYING.test(k)) continue;
+      if (UNSAFE_KEYS.has(k) || IDENTIFYING.test(k)) continue;
       out[k] = /token|password|secret|authorization|apikey|cookie/i.test(k) ? '[removed]' : sanitize(v, titles, depth + 1);
     }
     return out;
@@ -151,6 +153,11 @@ export function setErrorReportsOn(on: boolean): void {
   if (!on) { queue = []; persist(); }
 }
 
+function utf8Bytes(text: string): number {
+  if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(text).byteLength;
+  return text.length * 3;
+}
+
 /** Sends what is queued. Called on a timer and when the app goes to the background. */
 export async function flush(keepalive = false): Promise<void> {
   const c = config;
@@ -158,9 +165,19 @@ export async function flush(keepalive = false): Promise<void> {
   const base = (c.url ?? '').replace(/\/+$/, '');
   if (!/^https:\/\//.test(base) || (c.anonKey ?? '').length < 20) return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
   flushing = true;
   let sent = false;
   const batch = queue.slice(0, 25);
+  let body = JSON.stringify(batch);
+  let useKeepalive = keepalive;
+  if (useKeepalive) {
+    while (batch.length > 1 && utf8Bytes(body) > KEEPALIVE_MAX_BYTES) {
+      batch.pop();
+      body = JSON.stringify(batch);
+    }
+    if (utf8Bytes(body) > KEEPALIVE_MAX_BYTES) useKeepalive = false;
+  }
   try {
     const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -174,14 +191,15 @@ export async function flush(keepalive = false): Promise<void> {
         'Content-Type': 'application/json',
         Prefer: 'return=minimal'
       },
-      body: JSON.stringify(batch),
+      body,
       signal: ctl.signal,
-      keepalive
+      keepalive: useKeepalive
     })]).finally(() => clearTimeout(timer));
-    // Sent, or refused for good (a 4xx other than 401): either way they leave the queue,
+    // Sent, or refused for good (a 4xx other than 401/408/429): either way they leave the queue,
     // so one bad report cannot block the rest forever.
-    if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 401)) {
-      queue = queue.slice(batch.length);
+    if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 408 && res.status !== 429)) {
+      const sentSet = new Set(batch);
+      queue = queue.filter(item => !sentSet.has(item));
       persist();
       sent = true;
     }
@@ -205,7 +223,7 @@ export function reportError(kind: ErrorKind, error: unknown, context?: Record<st
     const message = clip(scrubUrls(raw || 'Unknown error'), 2000);
     rememberProblem(kind, message);
     if (!config || !errorReportsOn()) return;
-    const titles = [context?.title, context?.name].filter((t): t is string => typeof t === 'string');
+    const titles = [context?.title, context?.name, context?.animeTitle, context?.showName].filter((t): t is string => typeof t === 'string');
     const sent = anonymous(message, titles);
     const fingerprint = fingerprintOf(kind, sent, stack);
     const earlier = seen.get(fingerprint);
@@ -320,4 +338,5 @@ export function _resetErrorReporterForTests(): void {
   if (flushTimer) clearTimeout(flushTimer);
   flushTimer = null;
   flushing = false;
+  retryDelay = RETRY_MIN_MS;
 }

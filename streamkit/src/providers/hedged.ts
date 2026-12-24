@@ -9,23 +9,30 @@
 export interface HedgedOptions {
   hedgeDelayMs: number;
   onError?: (err: unknown, index: number) => void;
+  signal?: AbortSignal;
 }
 
 export function resolveHedged<I, R>(
   items: readonly I[],
-  run: (item: I, index: number) => Promise<R | null>,
-  { hedgeDelayMs, onError }: HedgedOptions
+  run: (item: I, index: number, signal?: AbortSignal) => Promise<R | null>,
+  { hedgeDelayMs, onError, signal }: HedgedOptions
 ): Promise<R | null> {
   return new Promise(done => {
     let next = 0;
     let pending = 0;
     let finished = false;
     let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
+    const controllers = new Set<AbortController>();
+
+    const onCallerAbort = () => finish(null);
 
     const finish = (result: R | null) => {
       if (finished) return;
       finished = true;
       clearTimeout(hedgeTimer);
+      signal?.removeEventListener('abort', onCallerAbort);
+      for (const ctl of controllers) ctl.abort();
+      controllers.clear();
       done(result);
     };
 
@@ -33,13 +40,24 @@ export function resolveHedged<I, R>(
       if (finished || next >= items.length) return;
       const index = next++;
       pending++;
+      const ctl = new AbortController();
+      controllers.add(ctl);
       clearTimeout(hedgeTimer);
-      hedgeTimer = setTimeout(launch, hedgeDelayMs);
+      if (next < items.length) hedgeTimer = setTimeout(launch, hedgeDelayMs);
       // run() may throw synchronously; wrap so it counts as a failed candidate.
-      (async () => run(items[index], index))()
-        .then(result => { if (result) finish(result); })
-        .catch(err => onError?.(err, index))
+      (async () => run(items[index], index, ctl.signal))()
+        .then(result => {
+          if (result !== null && result !== undefined) {
+            controllers.delete(ctl);
+            finish(result);
+          }
+        })
+        .catch(err => {
+          if (finished || ctl.signal.aborted || signal?.aborted) return;
+          try { onError?.(err, index); } catch { /* callback must not break hedging */ }
+        })
         .finally(() => {
+          controllers.delete(ctl);
           pending--;
           if (finished) return;
           if (next < items.length) launch();
@@ -47,7 +65,11 @@ export function resolveHedged<I, R>(
         });
     };
 
-    if (items.length === 0) finish(null);
-    else launch();
+    if (items.length === 0 || signal?.aborted) {
+      finish(null);
+      return;
+    }
+    signal?.addEventListener('abort', onCallerAbort, { once: true });
+    launch();
   });
 }

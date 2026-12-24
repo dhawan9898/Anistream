@@ -90,3 +90,146 @@ test('last good: clear() forgets every title, also on disk', () => {
   assert.equal(lastGood.get('a'), undefined);
   assert.equal(new LastGoodStore('lg', 10, store).get('b'), undefined);
 });
+
+test('hedged: falsy non-null values win immediately', async () => {
+  assert.equal(await resolveHedged([0, 1], async x => x, { hedgeDelayMs: 50 }), 0);
+  assert.equal(await resolveHedged(['', 'x'], async x => x, { hedgeDelayMs: 50 }), '');
+  assert.equal(await resolveHedged([false, true], async x => x, { hedgeDelayMs: 50 }), false);
+});
+
+test('hedged: winning aborts pending losers, caller abort aborts all, and onError is guarded/suppressed', async () => {
+  const signals: AbortSignal[] = [];
+  const errors: number[] = [];
+  let releaseLoser!: () => void;
+
+  const winner = await resolveHedged(['slow', 'fast'], (item, _i, signal) => {
+    signals.push(signal!);
+    if (item === 'slow') {
+      return new Promise<string | null>((_, reject) => {
+        releaseLoser = () => reject(new Error('late failure'));
+      });
+    }
+    return Promise.resolve('fast');
+  }, {
+    hedgeDelayMs: 20,
+    onError: (_e, i) => { errors.push(i); }
+  });
+
+  assert.equal(winner, 'fast');
+  assert.equal(signals[0].aborted, true, 'loser aborted');
+  assert.equal(signals[1].aborted, false, 'winner not aborted');
+  releaseLoser();
+  await after(10, undefined);
+  assert.deepEqual(errors, [], 'late rejection after finish is suppressed');
+
+  // Caller abort cancels all pending attempts and resolves null without calling onError.
+  const caller = new AbortController();
+  const pendingSignals: AbortSignal[] = [];
+  const abortErrors: number[] = [];
+  const abortedPromise = resolveHedged(['a', 'b'], (_item, _i, signal) => {
+    pendingSignals.push(signal!);
+    return new Promise<string | null>((_, reject) => {
+      signal!.addEventListener('abort', () => reject(new Error('aborted')));
+    });
+  }, { hedgeDelayMs: 5, signal: caller.signal, onError: (_e, i) => abortErrors.push(i) });
+  await after(15, undefined);
+  caller.abort();
+  assert.equal(await abortedPromise, null);
+  assert.ok(pendingSignals.every(s => s.aborted));
+  assert.deepEqual(abortErrors, []);
+
+  // Pre-aborted caller signal never starts run().
+  let ran = false;
+  assert.equal(await resolveHedged(['a'], async () => { ran = true; return 'a'; }, { hedgeDelayMs: 1, signal: caller.signal }), null);
+  assert.equal(ran, false);
+
+  // Throwing onError does not break hedging.
+  const recovered = await resolveHedged(['bad', 'good'], async item => {
+    if (item === 'bad') throw new Error('fail');
+    return item;
+  }, { hedgeDelayMs: 1000, onError: () => { throw new Error('listener exploded'); } });
+  assert.equal(recovered, 'good');
+});
+
+test('health: half-open recovery, remaining cooldown, reset, and sortByHealth', () => {
+  let now = 1000;
+  const store = memStore();
+  const h = new ProviderHealth({ storageKey: 'h', store, now: () => now, cooldownMs: 500, failsBeforeCooldown: 3 });
+
+  h.record('a', false); h.record('a', false); h.record('a', false); // until 1500
+  assert.equal(h.getRemainingCooldownMs('a'), 500);
+  now += 200; // 1200
+  h.record('b', false); h.record('b', false); h.record('b', false); // until 1700
+  assert.equal(h.getRemainingCooldownMs('a'), 300);
+  assert.equal(h.getRemainingCooldownMs('b'), 500);
+
+  // Non-cooling-down first preserving order; cooling-down at back by soonest expiry.
+  assert.deepEqual(h.sortByHealth(['b', 'c', 'a', 'd'], x => x), ['c', 'd', 'a', 'b']);
+  // When all are cooling down, still returns all sorted by soonest expiry.
+  assert.deepEqual(h.sortByHealth(['b', 'a'], x => x), ['a', 'b']);
+
+  // Cooldown expires at 1500 -> half-open probe failure resets fail count instead of re-benching immediately.
+  now = 1500;
+  assert.equal(h.isCoolingDown('a'), false);
+  assert.equal(h.getRemainingCooldownMs('a'), 0);
+  h.record('a', false);
+  assert.equal(h.isCoolingDown('a'), false, 'single hiccup after recovery does not instantly re-bench');
+  h.record('a', false);
+  assert.equal(h.isCoolingDown('a'), false);
+  h.record('a', false);
+  assert.equal(h.isCoolingDown('a'), true, 'three consecutive failures re-bench');
+
+  // reset(id) clears one; reset() clears all.
+  h.reset('a');
+  assert.equal(h.isCoolingDown('a'), false);
+  assert.equal(h.isCoolingDown('b'), true);
+  h.reset();
+  assert.equal(h.isCoolingDown('b'), false);
+});
+
+test('health and lastGood: prototype-special keys do not collide', () => {
+  const store = memStore();
+  const h = new ProviderHealth({ storageKey: 'h', store, failsBeforeCooldown: 1, cooldownMs: 1000 });
+  const l = new LastGoodStore('lg', 10, store);
+
+  for (const key of ['__proto__', 'constructor', 'toString']) {
+    assert.equal(h.isCoolingDown(key), false);
+    assert.equal(l.get(key), undefined);
+  }
+  h.record('__proto__', false);
+  assert.equal(h.isCoolingDown('__proto__'), true);
+  assert.equal(h.isCoolingDown('constructor'), false);
+  assert.equal(({} as Record<string, unknown>).fails, undefined);
+
+  l.remember('__proto__', 'p1');
+  l.remember('toString', 'p2');
+  assert.equal(l.get('__proto__'), 'p1');
+  assert.equal(l.get('toString'), 'p2');
+  assert.equal(l.get('constructor'), undefined);
+
+  const hReload = new ProviderHealth({ storageKey: 'h', store, failsBeforeCooldown: 1, cooldownMs: 1000 });
+  assert.equal(hReload.isCoolingDown('__proto__'), true);
+  assert.equal(hReload.isCoolingDown('toString'), false);
+});
+
+test('lastGood: remember() refreshes LRU order even when provider is unchanged', () => {
+  const store = memStore();
+  const l = new LastGoodStore('lg', 2, store);
+  l.remember('a', 'p1');
+  l.remember('b', 'p2');
+  l.remember('a', 'p1'); // refresh 'a'
+  l.remember('c', 'p3'); // should evict 'b', not 'a'
+  assert.equal(l.get('a'), 'p1');
+  assert.equal(l.get('b'), undefined);
+  assert.equal(l.get('c'), 'p3');
+
+  // Numeric-string keys keep true LRU order in memory.
+  const ln = new LastGoodStore('lgn', 2, store);
+  ln.remember('10', 'p1');
+  ln.remember('20', 'p2');
+  ln.remember('10', 'p1');
+  ln.remember('30', 'p3');
+  assert.equal(ln.get('10'), 'p1');
+  assert.equal(ln.get('20'), undefined);
+  assert.equal(ln.get('30'), 'p3');
+});

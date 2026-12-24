@@ -35,13 +35,32 @@ export function youTubeSourceOf(address: string): YouTubeSource | null {
   // Mixes (RD...) are made up per viewer and cannot be embedded.
   const list = url.searchParams.get('list');
   if (list && /^(PL|UU|OL)[\w-]{10,}$/.test(list)) return { playlistId: list };
-  const id = url.hostname === 'youtu.be' ? url.pathname.slice(1) : url.pathname === '/watch' ? url.searchParams.get('v') : null;
+  let id: string | null = null;
+  if (url.hostname === 'youtu.be') {
+    id = url.pathname.replace(/^\/+|\/+$/g, '').split('/')[0] || null;
+  } else if (url.pathname === '/watch') {
+    id = url.searchParams.get('v');
+  } else {
+    const m = url.pathname.match(/^\/(?:shorts|live|embed)\/([\w-]{11})(?:\/|$)/);
+    id = m ? m[1] : null;
+  }
   return id && /^[\w-]{11}$/.test(id) ? { videoId: id } : null;
 }
 
 const isYouTube = (url: string) => { try { return YOUTUBE_HOSTS.has(new URL(url).hostname); } catch { return false; } };
-/** The viewer's country, "IN" from "te-IN"; India when the language tag names none. */
-export const deviceRegion = () => globalThis.navigator?.language?.match(/[-_]([A-Za-z]{2})\b/)?.[1]?.toUpperCase() ?? 'IN';
+/** The viewer's country code from navigator.languages/language or India timezone, instead of defaulting regionless 'en' to 'IN'. */
+export const deviceRegion = (): string => {
+  const langs = [...(globalThis.navigator?.languages ?? []), globalThis.navigator?.language].filter((l): l is string => !!l);
+  for (const l of langs) {
+    const m = l.match(/[-_]([A-Za-z]{2})\b/);
+    if (m) return m[1].toUpperCase();
+  }
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone ?? '';
+    if (/^Asia\/(Kolkata|Calcutta)$/i.test(tz)) return 'IN';
+  } catch { /* ignore */ }
+  return '';
+};
 
 /**
  * The working streaming links, each address once: those that play in the app first, and in India a
@@ -89,9 +108,13 @@ export function youTubePlace(source: YouTubeSource): Place | undefined {
 /** Remembers the episode and second reached. A finished video starts over; in a playlist the next one starts by itself. */
 export function saveYouTubePlace(source: YouTubeSource, at: { index: number; seconds: number; duration: number }): void {
   const id = keyOf(source);
-  const rest = places().filter(([p]) => p !== id);
+  const current = places();
   const ended = at.duration > 0 && at.seconds >= at.duration * 0.96;
   const seconds = ended ? 0 : Math.floor(at.seconds);
+  const prev = current[0];
+  if (prev && prev[0] === id && prev[1].index === at.index && prev[1].seconds === seconds) return;
+  const rest = current.filter(([p]) => p !== id);
   const next = at.index > 0 || seconds > 30 ? [[id, { index: at.index, seconds }] as [string, Place], ...rest] : rest;
+  if (next.length === current.length && next.length > 0 && next[0][0] === current[0][0] && next[0][1].index === current[0][1].index && next[0][1].seconds === current[0][1].seconds) return;
   try { localStorage.setItem(POSITIONS_KEY, JSON.stringify(next.slice(0, MAX_POSITIONS))); } catch { /* storage unavailable */ }
 }

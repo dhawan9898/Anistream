@@ -3,11 +3,13 @@
 // siteConfig.ts so the resolver does not import the plugin layer.
 let disabled = new Set<string>();
 
-/** Valid host names only (lower case, no scheme or path), at most 50. */
+const HOST_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i;
+
+/** Valid host names only (at least 2 DNS labels, lower case, no scheme or path), at most 50. */
 export function parseDisabledServers(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value
-    .filter((h): h is string => typeof h === 'string' && /^[a-z0-9.-]{3,100}$/i.test(h))
+    .filter((h): h is string => typeof h === 'string' && h.length <= 100 && HOST_PATTERN.test(h))
     .map(h => h.toLowerCase())
     .slice(0, 50);
 }
