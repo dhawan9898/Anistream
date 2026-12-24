@@ -20,10 +20,11 @@ import { forgetSharedOrigins, returnSharedTransition, startSharedTransition } fr
 import { rememberFocus, restoreFocus } from 'streamkit/core/pageFocus.ts';
 import { handlePlaybackProgress as autoDownloadOnProgress, deleteWatchedDownloads } from './services/autoDownload';
 import { completedEpisodes, findCompletedDownload, findDownload, initDownloads, sourceFromDownload, subscribeDownloads, type DownloadRecord } from './services/downloadService';
-import { episodesOf, nextEpisodeIn, withinMs, type ShowEpisodes } from './services/playerEpisodes';
+import { episodesOf, nextEpisodeIn, withinMs, withinMsOrLater, type ShowEpisodes } from './services/playerEpisodes';
 import { UpdateBanner } from 'streamkit/ui/UpdateBanner.tsx';
 import { hapticLight } from './services/hapticsService';
 import { saveSessionProgress, applyPreferredQuality, type PlaybackSession } from './services/playbackSession';
+import { clearPlayerState, loadPlayerState, pickReloadTarget, reportIsAbout, savePlayerState, type PlayRequest } from './services/playerSession';
 import {
   getEpisodes,
   type AnimeItem,
@@ -55,6 +56,7 @@ import { OfflineBanner } from 'streamkit/ui/OfflineBanner.tsx';
 import { isOnline, playbackProblem, type PlaybackProblem } from 'streamkit/player/playbackProblem.ts';
 import { StorageAlert } from 'streamkit/ui/StorageAlert.tsx';
 import { CrossApp } from './plugins/crossAppPlugin';
+import { AccountSwitchPrompt } from './components/AccountSwitchPrompt';
 
 // Genres offered on first launch (the ones with home rails and broad catalogues).
 const ONBOARDING_GENRE_SLUGS = ['action', 'adventure', 'comedy', 'drama', 'fantasy', 'romance', 'isekai', 'slice-of-life', 'sci-fi', 'mystery', 'horror', 'sports', 'supernatural', 'shounen'];
@@ -116,6 +118,9 @@ const writeLocal = (key: string, value: string) => { try { localStorage.setItem(
 // on the phone does before it plays with just the saved episodes in the list.
 const EPISODE_LIST_WAIT_MS = 6000;
 const SAVED_COPY_LIST_WAIT_MS = 800;
+// How long a resolved stream waits for that list. Below the player's 30 s loading limit; longer than
+// the 6 s above because a list that arrives after playback starts does not reach the player.
+const STREAM_LIST_WAIT_MS = 12_000;
 /** The finished download of this episode in this audio. */
 const savedCopy = (animeId: string, episodeId: string, mode: 'sub' | 'dub'): DownloadRecord | undefined => {
   const found = findCompletedDownload(animeId, episodeId, mode);
@@ -268,26 +273,34 @@ export const App: React.FC = () => {
     return () => { if (idle) w.cancelIdleCallback?.(handle); else window.clearTimeout(handle); };
   }, []);
 
+  // Android can restart the page under a playing native player: what it was playing is read back,
+  // so its progress and requests are still understood (see playerSession.ts).
+  const [restored] = useState(() => (Capacitor.isNativePlatform() ? loadPlayerState() : null));
+  // True until the player is heard from: only then is it known to be still open.
+  const restoredPlayerRef = useRef(restored !== null);
   // Active player state
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   // The native player is open (also while it is still resolving a stream).
   const [nativeOpen, setNativeOpen] = useState<boolean>(false);
-  const [playingAnime, setPlayingAnime] = useState<AnimeItem | null>(null);
-  const [playingEpisode, setPlayingEpisode] = useState<EpisodeItem | null>(null);
-  const [playingMode, setPlayingMode] = useState<'sub' | 'dub'>('sub');
+  const [playingAnime, setPlayingAnime] = useState<AnimeItem | null>((restored?.request ?? restored?.session)?.anime ?? null);
+  const [playingEpisode, setPlayingEpisode] = useState<EpisodeItem | null>((restored?.request ?? restored?.session)?.episode ?? null);
+  const [playingMode, setPlayingMode] = useState<'sub' | 'dub'>((restored?.request ?? restored?.session)?.mode ?? 'sub');
   const [streamLoading, setStreamLoading] = useState<boolean>(false);
   // What the player is *actually* playing. playingAnime/Episode/Mode above
   // flip as soon as a new episode is requested (so next/prev taps chain
   // correctly), but the old stream keeps playing until the new one
   // resolves - progress must be saved against this committed session, or
   // the old episode's position ends up recorded under the new episode.
-  const [nowPlaying, setNowPlaying] = useState<PlaybackSession | null>(null);
+  const [nowPlaying, setNowPlaying] = useState<PlaybackSession | null>(restored?.session ?? null);
   const nowPlayingRef = useRef<PlaybackSession | null>(null);
   // The latest play request, kept even when it failed before a stream existed (so Retry can repeat it).
-  const lastPlayRequestRef = useRef<{ anime: AnimeItem; episode: EpisodeItem; mode: 'sub' | 'dub'; startTime?: number } | null>(null);
+  const lastPlayRequestRef = useRef<PlayRequest | null>(restored?.request ?? null);
   nowPlayingRef.current = nowPlaying;
   // The episode list the native player was last given (it shows and counts by this one), and its show.
-  const playerListRef = useRef<ShowEpisodes | null>(null);
+  const playerListRef = useRef<ShowEpisodes | null>(restored?.list ?? null);
+  const rememberPlayer = () => {
+    if (Capacitor.isNativePlatform()) savePlayerState({ session: nowPlayingRef.current, request: lastPlayRequestRef.current, list: playerListRef.current });
+  };
   const [streamProblem, setStreamProblem] = useState<PlaybackProblem | null>(null);
   // Bumped on every play request and whenever the native player is closed,
   // so a slow stream resolution that finishes after the user moved on (or
@@ -299,7 +312,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     setPlaybackActive(nativeOpen || isPlaying);
     // Nothing is playing: downloads watched to the end can be deleted now.
-    if (!nativeOpen && !isPlaying) void deleteWatchedDownloads();
+    if (!nativeOpen && !isPlaying) void deleteWatchedDownloads().catch(err => console.warn('[App] downloads unavailable:', err));
   }, [nativeOpen, isPlaying]);
   // A downloaded app update waits for the video to close.
   useEffect(() => (nativeOpen || isPlaying ? holdUpdateInstall() : undefined), [nativeOpen, isPlaying]);
@@ -434,6 +447,7 @@ export const App: React.FC = () => {
       ExoPlayerPlugin.fail({ message }).catch(() => undefined);
     };
     const modeHandle = ExoPlayerPlugin.addListener('modeSwitchRequested', ({ mode, positionMs }) => {
+      heardFromPlayer();
       const anime = playingAnimeRef.current;
       const episode = playingEpisodeRef.current;
       if (!anime || !episode) {
@@ -456,9 +470,21 @@ export const App: React.FC = () => {
     // The player started the prefetched next episode itself. Record it as
     // the playing episode (progress reports for it are matched against
     // nowPlaying) and prefetch the one after it.
-    const nextStartedHandle = ExoPlayerPlugin.addListener('nextEpisodeStarted', ({ episode: number, mode }) => {
+    // The first word from a player that outlived the previous page: it is open.
+    const heardFromPlayer = () => {
+      if (!restoredPlayerRef.current) return;
+      restoredPlayerRef.current = false;
+      setNativeOpen(true);
+    };
+    const nextStartedHandle = ExoPlayerPlugin.addListener('nextEpisodeStarted', ({ title, episode: number, mode }) => {
       const anime = playingAnimeRef.current;
-      if (!anime) return;
+      if (!anime || (title && anime.title && title !== anime.title)) return;
+      heardFromPlayer();
+      // The audio was switched inside the player: that is the choice to remember.
+      if (mode && mode !== playingModeRef.current) {
+        void saveTitlePreferredMode(anime.id, mode);
+        updatePrefs({ defaultMode: mode });
+      }
       const list = [episodesOf(playerListRef.current, anime.id), episodeListRef.current].find(l => l.some(e => e.number === number)) ?? [];
       const episode = list.find(e => e.number === number);
       if (!episode) return; // already playing natively; nothing to sync
@@ -480,10 +506,13 @@ export const App: React.FC = () => {
         const session = { anime, episode, mode, source, startTime: 0 };
         nowPlayingRef.current = session;
         setNowPlaying(session);
+        lastPlayRequestRef.current = { anime, episode, mode, startTime: 0 };
+        rememberPlayer();
       }
       prefetchNext(anime, episode, mode, list, requestId);
     });
     const nextEpHandle = ExoPlayerPlugin.addListener('nextEpisodeRequested', async ({ episode: currentNumber }) => {
+      heardFromPlayer();
       const anime = playingAnimeRef.current;
       const requestId = playRequestRef.current;
       // The number the player was showing is the authority on what is on screen, and the list it was
@@ -498,6 +527,7 @@ export const App: React.FC = () => {
       handlePlayEpisode(anime, next, playingModeRef.current, 0);
     });
     const episodeSelectedHandle = ExoPlayerPlugin.addListener('episodeSelected', async ({ selectedNumber }) => {
+      heardFromPlayer();
       const anime = playingAnimeRef.current;
       const requestId = playRequestRef.current;
       const find = (list: EpisodeItem[]) => list.find(e => e.number === selectedNumber);
@@ -514,15 +544,15 @@ export const App: React.FC = () => {
     });
     // The stream hit an HTTP error (e.g. 404): look the same episode up
     // again - exactly what closing and reopening it does - and resume.
-    const reloadHandle = ExoPlayerPlugin.addListener('reloadRequested', ({ episode, mode, positionMs }) => {
-      // A stream that never started has no session yet: Retry then uses the request that failed.
-      const target = nowPlayingRef.current ?? lastPlayRequestRef.current;
-      if (!target || episode !== target.episode.number || (mode && mode !== target.mode)) {
+    const reloadHandle = ExoPlayerPlugin.addListener('reloadRequested', report => {
+      heardFromPlayer();
+      const target = pickReloadTarget(nowPlayingRef.current, lastPlayRequestRef.current, playingAnimeRef.current?.id, report);
+      if (!target) {
         failInPlayer("This episode can't be played right now.");
         return;
       }
-      console.warn(`[App] reloading ${target.anime.title} E${episode} after a stream error`);
-      handlePlayEpisode(target.anime, target.episode, target.mode, Math.max(0, positionMs / 1000), { fresh: true });
+      console.warn(`[App] reloading ${target.anime.title} E${report.episode} after a stream error`);
+      handlePlayEpisode(target.anime, target.episode, target.mode, target.startTime, { fresh: true });
     });
     // The native player is the only place playback position lives - unlike
     // the web <VideoPlayer>, which reports progress via its own
@@ -532,19 +562,24 @@ export const App: React.FC = () => {
     const closedHandle = ExoPlayerPlugin.addListener('playerClosed', () => {
       playRequestRef.current++;
       prefetchedNextRef.current = null;
+      restoredPlayerRef.current = false;
+      // Kept in memory: the player's last progress report may still be on its way.
+      clearPlayerState();
       setStreamLoading(false);
       setNativeOpen(false);
     });
     const downloadsHandle = ExoPlayerPlugin.addListener('openDownloads', () => openDownloadsRef.current());
-    const progressHandle = ExoPlayerPlugin.addListener('progressUpdate', ({ episode, mode, positionMs, durationMs }) => {
+    const progressHandle = ExoPlayerPlugin.addListener('progressUpdate', report => {
+      const { positionMs, durationMs } = report;
       // The native player sends its final report for episode N *after* it
       // asked for N+1, so match the report to the session it describes
       // rather than to whatever was requested last.
       const session = nowPlayingRef.current;
-      if (!session || durationMs <= 0) return;
-      if (episode !== session.episode.number || (mode && mode !== session.mode)) return;
+      if (!session || durationMs <= 0 || !reportIsAbout(session, report)) return;
+      heardFromPlayer();
       saveSessionProgress(session, positionMs / 1000, durationMs / 1000);
-      void autoDownloadOnProgress(session.anime, session.episode, session.mode, episodesOf(playerListRef.current, session.anime.id), positionMs / 1000, durationMs / 1000);
+      void autoDownloadOnProgress(session.anime, session.episode, session.mode, episodesOf(playerListRef.current, session.anime.id), positionMs / 1000, durationMs / 1000)
+        .catch(err => console.warn('[App] auto-download unavailable:', err));
     });
     return () => {
       modeHandle.then(h => h.remove());
@@ -671,6 +706,8 @@ export const App: React.FC = () => {
     commitRemoval();
     const requestId = ++playRequestRef.current;
     lastPlayRequestRef.current = { anime, episode, mode, startTime };
+    restoredPlayerRef.current = false;
+    rememberPlayer();
     const isNative = Capacitor.isNativePlatform();
     setStreamLoading(true);
     // Native: open the player right away in its loading state (title +
@@ -711,9 +748,11 @@ export const App: React.FC = () => {
     });
     const episodeListPromise: Promise<EpisodeItem[] | null> = !needsEpisodeList
       ? Promise.resolve(episodeListRef.current)
-      // The list only powers next/episode picker - if it fails, still play
-      // the episode that was asked for (and retry the list next time).
-      : !download ? fetchEpisodeList()
+      // The list only powers next/episode picker - if it fails or is slow, still play
+      // the episode that was asked for (a slow one is taken when it arrives).
+      : !download ? withinMsOrLater(fetchEpisodeList(), STREAM_LIST_WAIT_MS, list => {
+        if (playingAnimeRef.current?.id === anime.id) commitEpisodeList(anime.id, list);
+      })
       // A saved copy starts at once: online it gives the full list a moment, offline there is none to wait for.
       : offline ? Promise.resolve(null)
       : withinMs(fetchEpisodeList(), SAVED_COPY_LIST_WAIT_MS);
@@ -738,14 +777,16 @@ export const App: React.FC = () => {
       // The user picked something else meanwhile, or closed the player.
       if (requestId !== playRequestRef.current) return;
 
-      if (needsEpisodeList) {
+      // (A list that came in late, while the stream was still resolving, is already in place.)
+      const lateList = !resolvedEpisodeList && loadedEpisodeListAnimeId.current === anime.id ? episodeListRef.current : null;
+      if (needsEpisodeList && !lateList) {
         commitEpisodeList(anime.id, resolvedEpisodeList ?? []);
         if (!resolvedEpisodeList) loadedEpisodeListAnimeId.current = null;
       }
       // Offline the player lists what can be played: the saved episodes.
       const episodesForPlayer = download && (offline || !resolvedEpisodeList?.length)
         ? completedEpisodes(anime.id, mode)
-        : resolvedEpisodeList ?? [];
+        : resolvedEpisodeList ?? lateList ?? [];
 
       // Already running since the list arrived; capped at its own short wait.
       await episodeInfoWarm;
@@ -759,7 +800,9 @@ export const App: React.FC = () => {
       if (isNative) {
         try {
           console.log("[App] Launching Android Native ExoPlayer...");
-          await ExoPlayerPlugin.play(nativePlayOptions(anime, episode, mode, source, episodesForPlayer, startTime, prefs));
+          const playOptions = nativePlayOptions(anime, episode, mode, source, episodesForPlayer, startTime, prefs);
+          rememberPlayer();
+          await ExoPlayerPlugin.play(playOptions);
           // Resolve the following episode now and hand it to the player
           // (see prefetchNext).
           if (!source.isFallback) prefetchNext(anime, episode, mode, episodesForPlayer, requestId);
@@ -1103,6 +1146,7 @@ export const App: React.FC = () => {
       />
 
       {!isPlaying && !nativeOpen && <UndoToast />}
+      {!isPlaying && !nativeOpen && <AccountSwitchPrompt />}
 
       {/* What's new dialog once after update */}
       {/* No connection: say so, and point at what still works. */}
