@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { reportServerProgress, stopServerReport } from './serverAccount.ts';
+import { reportServerProgress, resumePoint, stopServerReport } from './serverAccount.ts';
 
 const stored = new Map([['anistream_server', JSON.stringify({ url: 'http://nas:8096', token: 't', userId: 'u', userName: 'me', serverName: 'Home', deviceId: 'd' })]]);
 Object.defineProperty(globalThis, 'localStorage', {
@@ -22,4 +22,13 @@ test('a position saved by the closing player does not mark the title as playing 
   stopServerReport();
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.deepEqual(sent, ['/Sessions/Playing', '/Sessions/Playing/Stopped', '/Sessions/Playing', '/Sessions/Playing/Stopped']);
+});
+
+test('a server title resumes from whichever device watched it last', () => {
+  const server = { resumeSec: 1200, playedAt: 2_000_000 };
+  assert.equal(resumePoint(0, server), 1200, 'never watched here');
+  assert.equal(resumePoint(300, server, { updatedAt: 1_000_000 }), 1200, 'watched further on elsewhere since');
+  assert.equal(resumePoint(300, server, { updatedAt: 1_990_000 }), 300, 'this device reported it itself');
+  assert.equal(resumePoint(300, server, { updatedAt: 3_000_000 }), 300, 'this device is newer');
+  assert.equal(resumePoint(0, { resumeSec: 0, playedAt: 2_000_000 }, { updatedAt: 1 }), 0, 'finished elsewhere');
 });

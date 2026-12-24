@@ -32,7 +32,7 @@ import {
 } from './providers/aniCliCore';
 import { getEpisodes, isServerId, resolveStream } from './providers/library';
 import type { ServerStream } from './providers/jellyfin';
-import { stopServerReport } from './services/serverAccount';
+import { resumePoint, stopServerReport } from './services/serverAccount';
 import { peekEpisodeInfo, warmEpisodeInfo } from './providers/episodeInfoService';
 import { handleLayerBack, useBackHandler } from 'streamkit/core/backStack.ts';
 import { useDialogFocus } from 'streamkit/ui/useDialogFocus.ts';
@@ -627,8 +627,7 @@ export const App: React.FC = () => {
       const info = peekEpisodeInfo(anime, e.number);
       const siteTitle = e.title && e.title.trim().toLowerCase() !== `episode ${e.number}` ? e.title : undefined;
       return {
-        // The player looks episodes up by id on the streaming site itself: not ones from a server.
-        id: isServerId(e.id) ? '' : e.id,
+        id: e.id,
         number: e.number,
         title: siteTitle || info?.title,
         synopsis: info?.synopsis,
@@ -811,10 +810,9 @@ export const App: React.FC = () => {
       if (requestId !== playRequestRef.current) return;
 
       const source = applyPreferredQuality(rawSource, prefs);
-      // Not watched on this device yet: go on where the viewer's other apps left their server's copy.
-      if (startTime === 0 && 'resumeSec' in source && (source as ServerStream).resumeSec > 30
-          && !(await getEpisodeProgress(anime.id))[episode.number]) {
-        startTime = (source as ServerStream).resumeSec;
+      // A server title goes on where the viewer left it, on whichever device that was.
+      if (!options.afterError && 'resumeSec' in source) {
+        startTime = resumePoint(startTime, source as ServerStream, (await getEpisodeProgress(anime.id))[episode.id]);
         if (requestId !== playRequestRef.current) return;
       }
       const session: PlaybackSession = { anime, episode, mode, source, startTime };

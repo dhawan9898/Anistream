@@ -108,6 +108,9 @@ test('the Android player gets the file itself, with text subtitles and English c
   assert.equal(stream.resumeSec, 90);
   assert.equal(stream.preferredAudio, 'jpn,ja');
   assert.equal(stream.hasDub, true);
+  // Sub and Dub are one file, but their downloads must not share a saved copy.
+  const dub = await createJellyfin(cfg, '2.0').stream(`jf-${EP1}`, 'dub', { native: true });
+  assert.notEqual(dub.streamUrl, stream.streamUrl);
 });
 
 test('the web player, and a file that failed, get a transcode with the wanted audio track', async () => {

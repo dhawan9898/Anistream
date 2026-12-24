@@ -68,6 +68,21 @@ export function disconnectServer(): void {
 
 // ---- how far the viewer is
 
+/**
+ * Where to start a server title, in seconds. The server's position wins when this device has none of its
+ * own, or when the viewer has watched further on since, on another device.
+ */
+export function resumePoint(
+  asked: number,
+  server: { resumeSec: number; playedAt: number },
+  local?: { updatedAt?: number }
+): number {
+  if (server.resumeSec <= 30) return asked;
+  if (!local) return asked === 0 ? server.resumeSec : asked;
+  // A minute's margin: this device's own reports reach the server a moment after it saves them itself.
+  return server.playedAt > (local.updatedAt ?? 0) + 60_000 ? server.resumeSec : asked;
+}
+
 interface Playing { episodeId: string; session: string; seconds: number; sentAt: number }
 let playing: Playing | null = null;
 /** The session just ended: the closing player still saves its position once, which must not restart it. */

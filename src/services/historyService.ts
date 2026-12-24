@@ -52,6 +52,7 @@ export const EPISODES_MAX_OLD = 300;
 export interface EpisodeProgress {
   currentTime: number;
   duration: number;
+  updatedAt?: number;
 }
 
 const PREFS_VERSION = 2;
@@ -268,7 +269,7 @@ export async function getEpisodeProgress(animeId: string): Promise<Record<string
   const result: Record<string, EpisodeProgress> = {};
   for (const h of await getEpisodeLog()) {
     if (h.animeId === animeId && h.duration > 0) {
-      result[h.episodeId] = { currentTime: h.currentTime, duration: h.duration };
+      result[h.episodeId] = { currentTime: h.currentTime, duration: h.duration, updatedAt: h.updatedAt };
     }
   }
   return result;

@@ -5,6 +5,7 @@
 // file says what an AniStream download is and how its stream is found.
 import { Capacitor } from '@capacitor/core';
 import { DownloadsPlugin } from '../plugins/downloadsPlugin';
+import type { ServerStream } from '../providers/jellyfin';
 import { resolveStream } from '../providers/library';
 import type { AnimeItem, EpisodeItem, StreamSource, SkipRange } from '../providers/aniCliCore';
 import { getUserPreferences } from './historyService';
@@ -21,6 +22,9 @@ export interface DownloadRecord extends QueueRecord {
   mode: 'sub' | 'dub';
   intro?: SkipRange;
   outro?: SkipRange;
+  /** A server's file holds every language: which one this download is for. */
+  preferredAudio?: string;
+  hasDub?: boolean;
 }
 
 export const downloadsSupported = (): boolean => Capacitor.isNativePlatform();
@@ -41,7 +45,11 @@ async function findStream(rec: DownloadRecord, signal?: AbortSignal) {
     url: resolved.streamUrl,
     referer: resolved.referer || DEFAULT_REFERER,
     subtitles: resolved.subtitles,
-    extra: { intro: resolved.intro, outro: resolved.outro }
+    extra: {
+      intro: resolved.intro,
+      outro: resolved.outro,
+      ...('preferredAudio' in resolved ? { preferredAudio: (resolved as ServerStream).preferredAudio, hasDub: (resolved as ServerStream).hasDub } : {})
+    }
   };
 }
 
@@ -110,7 +118,8 @@ export function sourceFromDownload(rec: DownloadRecord): StreamSource {
     masterUrl: rec.streamUrl,
     qualities: [],
     intro: rec.intro,
-    outro: rec.outro
+    outro: rec.outro,
+    ...(rec.preferredAudio ? { preferredAudio: rec.preferredAudio, hasDub: !!rec.hasDub } : {})
   };
 }
 

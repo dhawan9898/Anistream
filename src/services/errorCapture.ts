@@ -51,7 +51,12 @@ export function startErrorCapture(): void {
     url: env.VITE_SUPABASE_URL,
     anonKey: env.VITE_SUPABASE_ANON_KEY,
     version: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '?',
-    device: deviceLabel()
+    device: deviceLabel(),
+    privateHosts: () => {
+      const server = getServer();
+      // With the port first, so that it goes too.
+      return server ? [new URL(server.url).host, new URL(server.url).hostname] : [];
+    }
   });
 
   // Uncaught errors and unhandled promise rejections anywhere in the app.

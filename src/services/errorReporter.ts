@@ -28,6 +28,8 @@ export interface ErrorReporterConfig {
   device: string;
   fetchImpl?: typeof fetch;
   storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+  /** Addresses that are the viewer's own business (their server's), blanked wherever they appear. */
+  privateHosts?: () => string[];
 }
 
 interface Report {
@@ -83,6 +85,7 @@ export function anonymous(text: string, titles: string[] = []): string {
       : site + path.split('/').map((part, i) => (!part || /^[a-z]{1,12}$/i.test(part) || (i === 1 && /^v?\d$/i.test(part)) ? part : '#')).join('/')
   ));
   for (const title of titles) if (title.length > 2) out = out.split(title).join('[title]');
+  for (const host of config?.privateHosts?.() ?? []) if (host) out = out.split(host).join('[server]');
   return out;
 }
 

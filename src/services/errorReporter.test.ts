@@ -303,3 +303,19 @@ test('every row of a batch has the same fields, as a bulk insert requires', asyn
   assert.equal(sent[0].length, 2);
   assert.deepEqual(Object.keys(sent[0][0]).sort(), Object.keys(sent[0][1]).sort());
 });
+
+test('the viewer\'s own server is never named in a report', async () => {
+  const store = new Map<string, string>();
+  const sent: string[] = [];
+  configureErrorReporter({
+    app: 'anistream', url: 'https://project.supabase.test', anonKey: 'k'.repeat(40), version: '1', device: 'test',
+    privateHosts: () => ['media.example.com:8920', 'media.example.com'],
+    storage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => { store.set(k, v); }, removeItem: k => { store.delete(k); } },
+    fetchImpl: (async (_url: unknown, init?: RequestInit) => { sent.push(String(init?.body)); return new Response('', { status: 201 }); }) as typeof fetch
+  });
+  reportError('playback', new Error('Cannot open https://media.example.com:8920/Videos/1/stream.mkv'), { host: 'media.example.com' });
+  await flush();
+  assert.equal(sent.length, 1);
+  assert.ok(!sent[0].includes('example.com'), sent[0]);
+  assert.match(sent[0], /\[server\]/);
+});

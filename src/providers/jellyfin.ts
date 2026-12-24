@@ -19,8 +19,9 @@ export interface ServerConfig {
 }
 
 export interface ServerStream extends StreamSource {
-  /** Where the server says this viewer stopped, in seconds. */
+  /** Where the server says this viewer stopped, in seconds, and when that was (ms, 0 if unknown). */
   resumeSec: number;
+  playedAt: number;
   /** Languages the player should pick among the file's audio tracks, e.g. "ja,jpn". */
   preferredAudio: string;
   hasDub: boolean;
@@ -50,7 +51,7 @@ export interface JfItem {
   ImageTags?: { Primary?: string };
   BackdropImageTags?: string[];
   MediaSources?: { Id?: string; Container?: string; MediaStreams?: JfStream[] }[];
-  UserData?: { PlaybackPositionTicks?: number };
+  UserData?: { PlaybackPositionTicks?: number; LastPlayedDate?: string };
 }
 
 const CLIENT = 'AniStream';
@@ -244,7 +245,9 @@ export function createJellyfin(cfg: ServerConfig, version: string) {
     const direct = options.native && !options.transcode && ['mp4', 'mkv', 'webm'].includes(container);
     const playSessionId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
     const streamUrl = direct
-      ? `${cfg.url}/Videos/${found.Id}/stream.${container}?static=true&MediaSourceId=${sourceId}&${key}`
+      // `mode` means nothing to the server: it gives the Sub and the Dub download a saved copy each, so that
+      // removing one does not take the other's file with it (the player stores files by address).
+      ? `${cfg.url}/Videos/${found.Id}/stream.${container}?static=true&MediaSourceId=${sourceId}&mode=${mode}&${key}`
       : `${cfg.url}/Videos/${found.Id}/master.m3u8?MediaSourceId=${sourceId}&VideoCodec=h264&AudioCodec=aac,mp3`
         + (wanted?.Index === undefined ? '' : `&AudioStreamIndex=${wanted.Index}`)
         + `&TranscodingMaxAudioChannels=2&SegmentContainer=ts&DeviceId=${encodeURIComponent(cfg.deviceId)}&PlaySessionId=${playSessionId}&${key}`;
@@ -254,6 +257,7 @@ export function createJellyfin(cfg: ServerConfig, version: string) {
       subtitles,
       referer: `${cfg.url}/`,
       resumeSec: (found.UserData?.PlaybackPositionTicks ?? 0) / TICKS_PER_SECOND,
+      playedAt: Date.parse(found.UserData?.LastPlayedDate ?? '') || 0,
       preferredAudio: LANGUAGES[mode].join(','),
       hasDub: audio.some(s => speaks(s, 'dub')),
       playSessionId,
