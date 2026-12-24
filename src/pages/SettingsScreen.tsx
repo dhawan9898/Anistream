@@ -11,6 +11,7 @@ import { clearDismissed, getDismissed } from 'streamkit/core/dismissed.ts';
 import { NOT_INTERESTED_KEY } from '../services/suggestionPrefs';
 import { checkForUpdate, installUpdate, openUpdate } from '../services/updateService';
 import { SettingsSection, SettingsRow, ChoiceRow, Switch, RowValue, SettingsNote, UpdateRows, AdvancedSettings } from 'streamkit/ui/Settings.tsx';
+import { ServerCard } from '../components/ServerCard';
 import { getDownloadSettings, setDownloadSettings } from '../services/downloadService';
 import { STORAGE_LIMITS } from 'streamkit/core/downloadQueue.ts';
 import {
@@ -217,6 +218,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ active, theme, o
             onClick={toggle(reduceMotion, () => { const next = !reduceMotion; setReduceMotionState(next); setReduceMotion(next); })}
             trailing={<Switch on={reduceMotion} label="Reduce Motion" />}
           />
+        </SettingsSection>
+
+        <SettingsSection title="Your server">
+          <ServerCard />
         </SettingsSection>
 
         <SettingsSection title="Playback">

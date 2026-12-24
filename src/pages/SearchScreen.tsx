@@ -1,13 +1,15 @@
 // SearchScreen.tsx - Apple-style Spotlight search with quick topic chips,
 // fluid squircle rows, and rapid live results.
-import React, { useState, useEffect, useRef } from 'react';
-import { Search as SearchIcon, X, Loader2, ArrowLeft } from 'lucide-react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Search as SearchIcon, X, Loader2, ArrowLeft, SearchX } from 'lucide-react';
 import { SearchChips } from 'streamkit/ui/SearchChips.tsx';
 import { addRecentSearch, clearRecentSearches, getRecentSearches } from 'streamkit/core/recentSearches.ts';
 import { getTrendingAnime, searchAnimeLive, type AnimeItem } from '../providers/aniCliCore';
 import { FadeImage } from 'streamkit/ui/FadeImage.tsx';
 import { ErrorState } from 'streamkit/ui/ErrorState.tsx';
+import { EmptyState } from 'streamkit/ui/EmptyState.tsx';
 import { PosterCard } from '../components/PosterCard';
+import { ServerResults } from '../components/ServerShelf';
 import { hapticLight, hapticSelection } from '../services/hapticsService';
 
 const RECENT_KEY = 'anistream_recent_searches';
@@ -17,7 +19,7 @@ interface SearchScreenProps {
   // True while this tab is the visible one (tabs stay mounted when hidden).
   active: boolean;
   onBack: () => void;
-  onSelectAnime: (anime: AnimeItem) => void;
+  onSelectAnime: (anime: AnimeItem, rect?: DOMRect) => void;
   // A search asked for from outside (a link from MangaPill); a new nonce runs it again.
   requestedQuery?: { text: string; nonce: number } | null;
 }
@@ -88,10 +90,20 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
     }
   };
 
+  // How many of the viewer's own server's titles match: then an empty site answer is not "no results".
+  const [serverCount, setServerCount] = useState(0);
+
   // The viewer's own recent searches (kept on the device), remembered when a result is opened or
   // Search is pressed.
   const [recent, setRecent] = useState<string[]>(() => getRecentSearches(RECENT_KEY));
   const remember = (text: string) => { if (text.trim()) setRecent(addRecentSearch(RECENT_KEY, text)); };
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  // Stable, so the memoized result cards do not re-render on every keystroke.
+  const openResult = useCallback((anime: AnimeItem, rect?: DOMRect) => {
+    if (queryRef.current.trim()) setRecent(addRecentSearch(RECENT_KEY, queryRef.current));
+    onSelectAnime(anime, rect);
+  }, [onSelectAnime]);
 
   useEffect(() => {
     if (requestedQuery?.text) handleSearch(requestedQuery.text, true);
@@ -176,6 +188,9 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
         />
       )}
 
+      {/* The viewer's own server answers on its own, so it still works when the site search does not. */}
+      <ServerResults query={query} onSelect={openResult} onCount={setServerCount} />
+
       {loading ? (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '60px 0', gap: '10px', color: 'var(--text-secondary)' }}>
           <Loader2 size={24} className="animate-spin" color="var(--accent-primary)" />
@@ -199,31 +214,23 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
             ))}
           </div>
         </div>
-      ) : searchError ? (
-        <div style={{ textAlign: 'center', padding: '60px 20px', color: 'var(--text-secondary)' }}>
-          <p style={{ fontSize: '16px', fontWeight: 700, marginBottom: '6px', color: 'var(--text-primary)' }}>Couldn't reach the server</p>
-          <p style={{ fontSize: '13px', marginBottom: '18px' }}>Check your network connection and retry.</p>
-          <button
-            onClick={() => handleSearch(query)}
-            className="interactive glass-pill"
-            style={{ padding: '10px 24px', borderRadius: 'var(--radius-pill)', fontSize: '13px', fontWeight: 700, background: 'var(--accent-primary)', color: '#fff', border: 'none' }}
-          >
-            Retry Search
-          </button>
-        </div>
-      ) : results.length === 0 ? (
-        <div style={{ textAlign: 'center', padding: '60px 28px', color: 'var(--text-secondary)' }}>
-          <p style={{ fontSize: '16px', fontWeight: 700, marginBottom: '6px', color: 'var(--text-primary)' }}>No results for "{query}"</p>
-          <p style={{ fontSize: '13px' }}>Try searching with a broader title or character name.</p>
-        </div>
-      ) : (
+      ) : searchError && serverCount === 0 ? (
+        <ErrorState message="Couldn't reach the server. Check your network connection." onRetry={() => handleSearch(query)} />
+      ) : results.length === 0 ? (serverCount > 0 ? null : (
+        <EmptyState
+          icon={<SearchX size={40} color="var(--accent-primary)" />}
+          title={`No results for "${query}"`}
+          text="Try searching with a broader title or character name."
+          action={{ label: 'Clear search', onClick: () => handleSearch('') }}
+        />
+      )) : (
         <div style={{ padding: '16px 20px 0 20px' }}>
           <h2 className="section-title">
             Results ({results.length})
           </h2>
           <div className="grid-collection">
             {results.map(anime => (
-              <PosterCard key={anime.id} anime={anime} onSelect={onSelectAnime} />
+              <PosterCard key={anime.id} anime={anime} onSelect={openResult} />
             ))}
           </div>
         </div>

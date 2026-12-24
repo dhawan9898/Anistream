@@ -14,6 +14,8 @@ interface Setup {
   resolve?: (r: QueueRecord) => Promise<{ url: string; referer: string; subtitles: [] }>;
   online?: () => boolean;
   start?: (id: string) => void;
+  /** Reading the saved list fails while this answers true. */
+  unreadable?: () => boolean;
 }
 
 function setup(s: Setup = {}) {
@@ -35,7 +37,10 @@ function setup(s: Setup = {}) {
     supported: () => true,
     bridge,
     store: {
-      all: async () => [...stored.values()],
+      all: async () => {
+        if (s.unreadable?.()) throw new Error('cannot read');
+        return [...stored.values()];
+      },
       put: async r => { stored.set(r.id, r); },
       delete: async id => { stored.delete(id); }
     },
@@ -220,4 +225,29 @@ test('pausing a queued download while resolving aborts its signal without markin
   rejectResolve(new Error('aborted'));
   await pending;
   assert.equal(queue.get('a')?.state, 'paused');
+});
+
+test('a saved list that cannot be read removes nothing, and is read again later', async () => {
+  let broken = true;
+  const { queue, calls, stored } = setup({
+    unreadable: () => broken,
+    saved: [record('done', { state: 'completed', streamUrl: 'u' })],
+    native: [{ id: 'done', state: 'completed', percent: 100, bytes: 9 }]
+  });
+  await queue.init();
+  await Promise.all(await queue.add([record('new')]));
+  assert.deepEqual(calls.filter(c => c.startsWith('remove')), []);
+  assert.ok(stored.has('done'));
+  broken = false;
+  await queue.init();
+  for (let i = 0; i < 5; i++) await tick();
+  assert.deepEqual(calls.filter(c => c.startsWith('remove')), []);
+  assert.equal(queue.get('done')?.state, 'completed');
+  assert.ok(queue.get('new'), 'what was added meanwhile is kept');
+});
+
+test('a list that reads as empty still frees files nothing knows about', async () => {
+  const { queue, calls } = setup({ native: [{ id: 'orphan', state: 'completed', percent: 100, bytes: 9 }] });
+  await queue.init();
+  assert.ok(calls.includes('remove orphan'));
 });

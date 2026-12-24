@@ -9,6 +9,10 @@ const config: CapacitorConfig = {
   server: {
     androidScheme: 'https'
   },
+  // Posters from a home server come over plain http (see network_security_config.xml).
+  android: {
+    allowMixedContent: true,
+  },
   plugins: {
     // The app is always dark: light status / navigation bar icons whatever the phone's theme.
     SystemBars: {

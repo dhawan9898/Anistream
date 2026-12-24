@@ -1,10 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Scoped to this app's own sandboxed storage, not the whole external
-         storage root - only the in-app update file (cache) is ever shared,
-         and a broad "." path would grant access to arbitrary shared-storage
-         files to whoever holds the resulting content:// URI if that ever
-         changes. -->
-    <external-files-path name="my_images" path="." />
+    <!-- The only file ever shared is the downloaded update (AppUpdater), which is in a folder of the
+         cache named after the installed version. The path is the whole cache because that name
+         changes; nothing outside the cache can be shared. -->
     <cache-path name="my_cache_images" path="." />
 </paths>

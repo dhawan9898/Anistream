@@ -43,6 +43,14 @@ final class ThumbnailSprites {
                 }
             };
     private final Set<String> loading = new HashSet<>();
+    // When a sheet last failed (guarded by `loading`): not asked for again on every move of the finger.
+    private final java.util.Map<String, Long> failedAt = new java.util.HashMap<>();
+    private static final long FAILED_RETRY_MS = 30_000;
+
+    /** Whether a sheet that failed at `failedAt` (null: never) may be fetched at `now`. */
+    static boolean mayRequest(Long failedAt, long now) {
+        return failedAt == null || now - failedAt >= FAILED_RETRY_MS;
+    }
     private volatile boolean parsed = false;
     private volatile boolean released = false;
 
@@ -152,9 +160,10 @@ final class ThumbnailSprites {
 
     private void requestSheet(String url, Runnable onSheetLoaded) {
         synchronized (loading) {
-            if (!loading.add(url)) return;
+            if (!mayRequest(failedAt.get(url), android.os.SystemClock.elapsedRealtime()) || !loading.add(url)) return;
         }
         EXECUTOR.execute(() -> {
+            boolean stored = false;
             try {
                 HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
                 c.setConnectTimeout(8000);
@@ -166,7 +175,10 @@ final class ThumbnailSprites {
                     BitmapFactory.Options o = new BitmapFactory.Options();
                     o.inPreferredConfig = Bitmap.Config.RGB_565;
                     Bitmap bitmap = BitmapFactory.decodeStream(in, null, o);
-                    if (bitmap != null && !released) sheets.put(url, bitmap);
+                    if (bitmap != null && !released) {
+                        sheets.put(url, bitmap);
+                        stored = sheets.get(url) != null; // one larger than the cache is dropped at once
+                    }
                 } finally {
                     c.disconnect();
                 }
@@ -174,9 +186,14 @@ final class ThumbnailSprites {
                 // An OutOfMemoryError here used to escape the executor and crash the app.
                 Log.w(TAG, "sheet failed: " + e);
             } finally {
-                synchronized (loading) { loading.remove(url); }
+                synchronized (loading) {
+                    loading.remove(url);
+                    if (stored) failedAt.remove(url);
+                    else failedAt.put(url, android.os.SystemClock.elapsedRealtime());
+                }
             }
-            if (!released && onSheetLoaded != null) onSheetLoaded.run();
+            // Only for a sheet that is there: the callback asks for the frame again.
+            if (stored && !released && onSheetLoaded != null) onSheetLoaded.run();
         });
     }
 

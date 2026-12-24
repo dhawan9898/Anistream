@@ -1,3 +1,4 @@
+import { SlowNotice } from 'streamkit/ui/SlowNotice.tsx';
 import React, { useState, useEffect, useRef, useMemo, useSyncExternalStore } from 'react';
 import { ChevronDown, RefreshCw } from 'lucide-react';
 import { getTrendingAnime, refreshBrowsePages, type AnimeItem } from '../providers/aniCliCore';
@@ -11,12 +12,13 @@ import { dismissedVersion, getDismissed, subscribeDismissed } from 'streamkit/co
 import { getPickedGenres, PICKED_GENRES_EVENT } from 'streamkit/core/onboarding.ts';
 import { NOT_INTERESTED_KEY, PICKED_GENRES_KEY } from '../services/suggestionPrefs';
 import { PosterCard } from '../components/PosterCard';
+import { ServerRail } from '../components/ServerShelf';
 import { GenrePicker } from '../components/GenrePicker';
 import { HeroCarousel } from '../components/HeroCarousel';
 import { AccountAvatarButton } from '../components/AccountAvatarButton.tsx';
 import { ErrorState } from 'streamkit/ui/ErrorState.tsx';
 import { hapticLight, hapticMedium } from '../services/hapticsService';
-import { getEpisodes } from '../providers/aniCliCore';
+import { getEpisodes } from '../providers/library';
 import { getUpcomingAnime, type UpcomingAnime } from '../providers/catalogService';
 import { checkNewEpisodes, type EpisodeWatermark } from '../services/forYou';
 import { openPreview } from '../services/previewService';
@@ -214,6 +216,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   // so it does not compete with the feed above it.
   const [forYou, setForYou] = useState<ForYou>({ picks: [], topGenres: [] });
   const historyKey = history.slice(0, 15).map(h => `${h.animeId}:${h.episodeNumber}`).join(',');
+  // A cleared history takes its rails with it.
+  useEffect(() => {
+    if (history.length > 0) return;
+    setForYou(prev => (prev.because || prev.picks.length || prev.topGenres.length ? { picks: [], topGenres: [] } : prev));
+    setNewEpisodes(prev => (prev.length ? [] : prev));
+  }, [history.length]);
   useEffect(() => {
     if (paused || history.length === 0) return;
     let cancelled = false;
@@ -343,7 +351,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       </header>
 
       {/* Featured titles - swipeable, auto-advancing (Netflix hero) */}
-      {trendingError ? (
+      {trendingError && trending.length === 0 ? (
         <div style={{ paddingTop: 'calc(var(--safe-top) + 40px)' }}>
           <ErrorState
             message="Couldn't reach the streaming site. Check your connection and try again."
@@ -352,6 +360,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </div>
       ) : (
         <HeroCarousel items={trending} onSelect={onSelectAnime} paused={paused} />
+      )}
+      {loadingTrending && trending.length === 0 && (
+        <SlowNotice
+          key={trendingAttempt}
+          onRetry={() => { refreshBrowsePages(); retryTrending(); }}
+          style={{ position: 'absolute', top: '38vh', left: 'var(--nav-w, 0px)', right: 0, zIndex: 3 }}
+        />
       )}
 
       {shownHistory.length > 0 && (
@@ -372,6 +387,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           })}
         </RailSection>
       )}
+
+      {/* The viewer's own server, when signed in; a pull to refresh asks it again. */}
+      <ServerRail width={TILE_W} onSelect={onSelectAnime} refreshKey={trendingAttempt} />
 
       {(loadingTrending || trending.length > 0) && (
         <RailSection title="Popular Anime" onSeeAll={() => { hapticLight(); onSelectGenre(POPULAR); }}>

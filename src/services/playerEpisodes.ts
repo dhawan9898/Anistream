@@ -33,3 +33,10 @@ export function withinMs<T>(promise: Promise<T>, ms: number): Promise<T | null> 
     );
   });
 }
+
+/** `withinMs` for a list that is still worth having late: then `onLate` gets it. */
+export async function withinMsOrLater<T>(promise: Promise<T | null>, ms: number, onLate: (value: T) => void): Promise<T | null> {
+  const value = await withinMs(promise, ms);
+  if (value === null) promise.then(late => { if (late !== null) onLate(late); }, () => undefined);
+  return value;
+}

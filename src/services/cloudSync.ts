@@ -32,6 +32,11 @@ export interface CloudStatus {
   error: string | null;
   /** What the server or the connection really said, for error reports. */
   errorDetail?: string;
+  /**
+   * Set when someone else's library is on this device: nothing syncs until the viewer has chosen
+   * what happens to it (resolveAccountSwitch). Holds the email of the account that signed in.
+   */
+  accountSwitch?: string;
 }
 
 export interface CloudSyncOptions {
@@ -59,10 +64,20 @@ export interface CloudSyncOptions {
    */
   largeBase?: { kinds: string[]; load: (kind: string) => Promise<string | null>; save: (kind: string, text: string | null) => Promise<void> };
   fetchImpl?: typeof fetch;
+  /** What is on this device when a different account signs in (without it, everything is merged). */
+  switching?: {
+    hasData: () => Promise<boolean>;
+    /** Saves a copy under `userId`, then clears the device. */
+    setAside: (userId: string) => Promise<void>;
+    /** Adds back what was saved for `userId`, if anything. */
+    takeBack: (userId: string) => Promise<void>;
+  };
   storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 }
 
 const REQUEST_TIMEOUT_MS = 15_000;
+// A whole history or list can take far longer to travel than a sign-in on a slow line.
+const DATA_TIMEOUT_MS = 60_000;
 const DEBOUNCE_MS = 4_000;
 // Re-merges when the app's data changed during a sync, at most this many times (playback keeps saving).
 const MERGE_ATTEMPTS = 3;
@@ -124,6 +139,8 @@ export function createCloudSync(options: CloudSyncOptions) {
   const SESSION_KEY = `${options.app}_cloud_session`;
   const BASE_KEY = `${options.app}_cloud_base`;
   const SYNCED_KEY = `${options.app}_cloud_synced_at`;
+  // Whose library is on this device. Outlives sign-out: that is what it is for.
+  const OWNER_KEY = `${options.app}_cloud_owner`;
 
   const load = <T,>(key: string): T | null => {
     try { return JSON.parse(storage?.getItem(key) || 'null') as T | null; } catch { return null; }
@@ -136,6 +153,8 @@ export function createCloudSync(options: CloudSyncOptions) {
   };
 
   let session = load<Session>(SESSION_KEY);
+  // Signed in by a version that did not note the owner yet: it is the one signed in.
+  if (session && !load<string>(OWNER_KEY)) save(OWNER_KEY, session.user.id);
   let status: CloudStatus = { configured, user: session?.user ?? null, syncing: false, lastSyncedAt: load<number>(SYNCED_KEY), error: null };
   const listeners = new Set<(s: CloudStatus) => void>();
   const setStatus = (patch: Partial<CloudStatus>) => {
@@ -143,13 +162,13 @@ export function createCloudSync(options: CloudSyncOptions) {
     listeners.forEach(l => { try { l(status); } catch { /* a listener must not break sync */ } });
   };
 
-  async function request(path: string, init: { method?: string; body?: unknown; token?: string; headers?: Record<string, string> } = {}): Promise<unknown> {
+  async function request(path: string, init: { method?: string; body?: unknown; token?: string; headers?: Record<string, string>; timeoutMs?: number } = {}): Promise<unknown> {
     const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     // Raced as well as aborted: on Android everything but a GET goes through CapacitorHttp, which
     // ignores the signal and has no time limit of its own.
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => { reject(unavailable('The server took too long to answer')); ctl.abort(); }, REQUEST_TIMEOUT_MS);
+      timer = setTimeout(() => { reject(unavailable('The server took too long to answer')); ctl.abort(); }, init.timeoutMs ?? REQUEST_TIMEOUT_MS);
     });
     const answer = (async () => {
       const res = await doFetch(`${base}${path}`, {
@@ -203,38 +222,68 @@ export function createCloudSync(options: CloudSyncOptions) {
   // Moves on whenever someone signs in or out. Work started before that must not finish for the new
   // state: a token refresh answered after "Sign out" used to sign the device back in.
   let epoch = 0;
+  let running: Promise<void> | null = null;
+  let runningEpoch = 0;
+  let again = false;
+  // Set while the account is being deleted: a sync must not put its data back.
+  let closing = false;
+  let confirmTimer: ReturnType<typeof setTimeout> | null = null;
+  // Syncs in a row that could not reach the server.
+  let outages = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let refreshPromise: Promise<string | null> | null = null;
+
+  function resetSyncState(): void {
+    outages = 0;
+    again = false;
+    refreshPromise = null;
+    if (timer) clearTimeout(timer);
+    timer = null;
+    if (confirmTimer) clearTimeout(confirmTimer);
+    confirmTimer = null;
+  }
 
   function forget(): void {
     epoch++;
+    resetSyncState();
     session = null;
     save(SESSION_KEY, null);
     save(BASE_KEY, null);
     for (const kind of options.largeBase?.kinds ?? []) void options.largeBase!.save(kind, null).catch(() => undefined);
     save(SYNCED_KEY, null);
-    setStatus({ user: null, lastSyncedAt: null, syncing: false, error: null, errorDetail: undefined });
+    setStatus({ user: null, lastSyncedAt: null, syncing: false, error: null, errorDetail: undefined, accountSwitch: undefined });
   }
 
   /** A token good for the next request, refreshed when it is about to run out (or `renew` is set). */
   async function token(renew = false): Promise<string | null> {
     if (!session) return null;
     if (!renew && session.expiresAt - Date.now() > 60_000) return session.accessToken;
+    if (refreshPromise) return refreshPromise;
     const started = epoch;
-    try {
-      const answer = await request('/auth/v1/token?grant_type=refresh_token', { method: 'POST', body: { refresh_token: session.refreshToken } });
-      return epoch === started ? adopt(answer)?.accessToken ?? null : null;
-    } catch (e) {
-      // The refresh token was revoked or expired: signed out. Anything else (offline): try again later.
-      const { status: code, unavailable: down } = e as RequestError;
-      if (epoch === started && !down && (code === 400 || code === 401 || code === 403)) {
-        forget();
-        setStatus({ error: 'You were signed out. Sign in again to keep syncing. What is on this device is safe.', errorDetail: (e as Error).message });
+    const refreshToken = session.refreshToken;
+    let p!: Promise<string | null>;
+    p = (async () => {
+      try {
+        const answer = await request('/auth/v1/token?grant_type=refresh_token', { method: 'POST', body: { refresh_token: refreshToken } });
+        return epoch === started ? adopt(answer)?.accessToken ?? null : null;
+      } catch (e) {
+        // The refresh token was revoked or expired: signed out. Anything else (offline): try again later.
+        const { status: code, unavailable: down } = e as RequestError;
+        if (epoch === started && !down && (code === 400 || code === 401 || code === 403)) {
+          forget();
+          setStatus({ error: 'You were signed out. Sign in again to keep syncing. What is on this device is safe.', errorDetail: (e as Error).message });
+        }
+        throw e;
+      } finally {
+        if (refreshPromise === p) refreshPromise = null;
       }
-      throw e;
-    }
+    })();
+    refreshPromise = p;
+    return p;
   }
 
   /** A request as the signed-in user. A token the server no longer accepts is renewed once. */
-  async function authed(path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<unknown> {
+  async function authed(path: string, init: { method?: string; body?: unknown; headers?: Record<string, string>; timeoutMs?: number } = {}): Promise<unknown> {
     const bearer = await token();
     if (!bearer) throw new Error('Signed out');
     try {
@@ -292,10 +341,6 @@ export function createCloudSync(options: CloudSyncOptions) {
 
   // ---- one sync
 
-  let running: Promise<void> | null = null;
-  let again = false;
-  // Set while the account is being deleted: a sync must not put its data back.
-  let closing = false;
 
   /** Pull, merge, push once. False: another device pushed in between, so it has to be done again. */
   async function syncOnce(started: number): Promise<boolean> {
@@ -323,7 +368,7 @@ export function createCloudSync(options: CloudSyncOptions) {
       if (bases[kind]?.rev === rev) remote[kind] = { data: bases[kind].data, rev }; else moved.push(kind);
     }
     if (moved.length > 0) {
-      const rows = (await authed(`/rest/v1/user_data?${mine}&kind=in.(${moved.map(encodeURIComponent).join(',')})&select=kind,data,updated_at`)) as Array<{ kind: string; data: Json; updated_at: string }> | null;
+      const rows = (await authed(`/rest/v1/user_data?${mine}&kind=in.(${moved.map(encodeURIComponent).join(',')})&select=kind,data,updated_at`, { timeoutMs: DATA_TIMEOUT_MS })) as Array<{ kind: string; data: Json; updated_at: string }> | null;
       for (const row of rows ?? []) remote[row.kind] = { data: row.data, rev: row.updated_at };
     }
 
@@ -380,11 +425,11 @@ export function createCloudSync(options: CloudSyncOptions) {
       try {
         const answer = (row
           ? await authed(`/rest/v1/user_data?${mine}&kind=eq.${encodeURIComponent(kind)}&updated_at=eq.${encodeURIComponent(row.rev)}&select=updated_at`, {
-            method: 'PATCH', headers: { Prefer: 'return=representation' }, body: { data, updated_at: newRevision() }
+            method: 'PATCH', headers: { Prefer: 'return=representation' }, body: { data, updated_at: newRevision() }, timeoutMs: DATA_TIMEOUT_MS
           })
           : await authed('/rest/v1/user_data?on_conflict=user_id,app,kind&select=updated_at', {
             method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
-            body: [{ user_id: userId, app: options.app, kind, data, updated_at: newRevision() }]
+            body: [{ user_id: userId, app: options.app, kind, data, updated_at: newRevision() }], timeoutMs: DATA_TIMEOUT_MS
           })) as Array<{ updated_at: string }> | null;
         const rev = answer?.[0]?.updated_at;
         if (!rev) { conflict = true; continue; }
@@ -405,8 +450,49 @@ export function createCloudSync(options: CloudSyncOptions) {
     return !conflict;
   }
 
+  /** False: the library here belongs to another account and the viewer has not said what to do. */
+  async function mayMerge(started: number): Promise<boolean> {
+    if (!session) return false;
+    const { id, email } = session.user;
+    const owner = load<string>(OWNER_KEY);
+    if (owner === id) return true;
+    if (owner && options.switching) {
+      const occupied = await options.switching.hasData();
+      if (epoch !== started) return false;
+      if (occupied) { setStatus({ accountSwitch: email }); return false; }
+      await options.switching.takeBack(id);
+      if (epoch !== started) return false;
+    }
+    save(OWNER_KEY, id);
+    return true;
+  }
+
+  /** The viewer's answer: add what is here to the signed-in account, or keep it apart. */
+  async function resolveAccountSwitch(choice: 'add' | 'separate'): Promise<void> {
+    if (!session || !status.accountSwitch) return;
+    const started = epoch;
+    const { id } = session.user;
+    const owner = load<string>(OWNER_KEY);
+    setStatus({ accountSwitch: undefined });
+    try {
+      if (choice === 'separate' && owner && options.switching) {
+        await options.switching.setAside(owner);
+        if (epoch !== started) return;
+        await options.switching.takeBack(id);
+      }
+      if (epoch !== started) return;
+      save(OWNER_KEY, id);
+    } catch (e) {
+      // The copy could not be saved (a full phone): nothing was merged, and the question comes again.
+      if (epoch === started) setStatus({ accountSwitch: session?.user.email, error: e instanceof Error ? e.message : 'Could not switch accounts' });
+      return;
+    }
+    await syncNow();
+  }
+
   async function runSync(): Promise<void> {
     const started = epoch;
+    if (!(await mayMerge(started))) return;
     for (let attempt = 1; !(await syncOnce(started)); attempt++) {
       if (attempt >= PUSH_ATTEMPTS) { schedule(); return; }
       await new Promise(resolve => setTimeout(resolve, Math.random() * 200 * attempt));
@@ -417,7 +503,6 @@ export function createCloudSync(options: CloudSyncOptions) {
     setStatus({ lastSyncedAt: Date.now(), error: null, errorDetail: undefined });
   }
 
-  let confirmTimer: ReturnType<typeof setTimeout> | null = null;
   function confirmSoon(): void {
     if (confirmTimer) clearTimeout(confirmTimer);
     confirmTimer = setTimeout(() => { confirmTimer = null; void syncNow(); }, CONFIRM_MS);
@@ -425,15 +510,20 @@ export function createCloudSync(options: CloudSyncOptions) {
   }
 
   /** Syncs now. Calls made while one is running are folded into one more run after it. */
-  function syncNow(): Promise<void> {
-    if (!configured || !session || closing) return Promise.resolve();
-    if (running) { again = true; return running; }
-    setStatus({ syncing: true });
+  async function syncNow(): Promise<void> {
+    if (!configured || !session || closing) return;
     const started = epoch;
-    running = runSync()
+    if (running) {
+      if (runningEpoch === started) { again = true; return running; }
+      await running.catch(() => undefined);
+      if (!configured || !session || closing || epoch !== started) return;
+      return syncNow();
+    }
+    setStatus({ syncing: true });
+    const run = runSync()
       .catch(e => {
-        // Signed out while it ran: nothing to report.
-        if (epoch !== started && !session) return;
+        // Signed out or switched account while it ran: nothing to report.
+        if (epoch !== started) return;
         const { message, detail, unavailable: down } = e as RequestError;
         setStatus({ error: e instanceof Error ? message : 'Sync failed', errorDetail: detail });
         if (!down) { outages = 0; return; }
@@ -445,16 +535,15 @@ export function createCloudSync(options: CloudSyncOptions) {
         schedule();
       })
       .finally(() => {
-        running = null;
-        setStatus({ syncing: false });
-        if (again) { again = false; void syncNow(); }
+        if (running === run) running = null;
+        if (epoch === started) setStatus({ syncing: false });
+        if (again && epoch === started) { again = false; void syncNow(); }
       });
-    return running;
+    running = run;
+    runningEpoch = started;
+    return run;
   }
 
-  // Syncs in a row that could not reach the server.
-  let outages = 0;
-  let timer: ReturnType<typeof setTimeout> | null = null;
   /**
    * Call when local data changed: syncs a few seconds later, once, however many changes arrive.
    * During an outage the next try is already set, and playback (which saves all the time) does not
@@ -471,6 +560,7 @@ export function createCloudSync(options: CloudSyncOptions) {
   /** Adopts the session of someone who just signed in. */
   function enter(data: unknown): Session | null {
     epoch++;
+    resetSyncState();
     return adopt(data);
   }
 
@@ -593,6 +683,8 @@ export function createCloudSync(options: CloudSyncOptions) {
         await request(`/rest/v1/user_data?user_id=eq.${encodeURIComponent(id)}`, { method: 'DELETE', token: bearer });
       }
       forget();
+      // Nobody can sign in to a removed account again, so what is here must not be held for it.
+      if (accountRemoved) save(OWNER_KEY, null);
       return { accountRemoved };
     } finally {
       closing = false;
@@ -605,7 +697,7 @@ export function createCloudSync(options: CloudSyncOptions) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    signIn, signUp, signOut, verifyOtp, resendOtp, requestPasswordReset, resetPassword, deleteAccount, syncNow, schedule
+    signIn, signUp, signOut, verifyOtp, resendOtp, requestPasswordReset, resetPassword, deleteAccount, resolveAccountSwitch, syncNow, schedule
   };
 }
 

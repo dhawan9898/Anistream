@@ -2,7 +2,7 @@
 // runner; no extra dependencies). fetch is replaced with a scripted fake.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { request, getText, getJson, fetchTimed, invalidateCache, HttpError } from './http.ts';
+import { request, getText, getJson, fetchTimed, setHostLimit, invalidateCache, HttpError } from './http.ts';
 
 type Step = { status: number; body?: string; retryAfter?: string } | 'network-error' | 'hang';
 
@@ -355,4 +355,35 @@ test('request cancels unconsumed body on retryable non-ok response before retryi
   const res = await request('https://cancel-body.test/a', undefined, { retries: 1 });
   assert.equal(await res.text(), 'ok');
   assert.deepEqual(events, ['fetch-1', 'cancel-1', 'fetch-2']);
+});
+
+test('setHostLimit lets one host take more requests at once, the others keep the default', async () => {
+  setHostLimit('Roomy.test', 6);
+  const releases: (() => void)[] = [];
+  let sent = 0;
+  let open = false;
+  globalThis.fetch = (() => {
+    sent++;
+    if (open) return Promise.resolve(new Response('ok'));
+    return new Promise<Response>(resolve => releases.push(() => resolve(new Response('ok'))));
+  }) as typeof fetch;
+  const jobs = Array.from({ length: 8 }, (_, i) => request(`https://roomy.test/${i}`, undefined, { retries: 0 }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sent, 6);
+  open = true;
+  releases.splice(0).forEach(r => r());
+  await Promise.all(jobs);
+  assert.equal(sent, 8);
+});
+
+test('maxRetryAfterMs shortens how long a 429 is waited for', async () => {
+  let calls = 0;
+  globalThis.fetch = (() => {
+    calls++;
+    return Promise.resolve(calls === 1 ? new Response('', { status: 429, headers: { 'Retry-After': '30' } }) : new Response('ok'));
+  }) as typeof fetch;
+  const started = Date.now();
+  await request('https://hurry.test/a', undefined, { retries: 1, maxRetryAfterMs: 20 });
+  assert.equal(calls, 2);
+  assert.ok(Date.now() - started < 2_000);
 });

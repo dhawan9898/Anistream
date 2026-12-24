@@ -57,10 +57,13 @@ export interface SettingsRowProps {
 /** One line of a card. With onClick it is a button; without, plain information. */
 export const SettingsRow: React.FC<SettingsRowProps> = ({ icon, title, hint, trailing, onClick, danger, disabled, first }) => {
   const clickable = !!onClick && !disabled;
+  // A row with a switch is the switch: focus lands on the row, so the row says on or off.
+  const on = clickable && React.isValidElement<{ on: boolean }>(trailing) && trailing.type === Switch ? trailing.props.on : undefined;
   return (
     <div
       className={clickable ? 'interactive' : undefined}
-      role={clickable ? 'button' : undefined}
+      role={clickable ? (on === undefined ? 'button' : 'switch') : undefined}
+      aria-checked={on}
       tabIndex={clickable ? 0 : undefined}
       onClick={clickable ? onClick : undefined}
       onKeyDown={clickable ? e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick!(); } } : undefined}
@@ -77,14 +80,14 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({ icon, title, hint, tra
           <p style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px', lineHeight: 1.35 }}>{hint}</p>
         )}
       </div>
-      {trailing}
+      {on === undefined ? trailing : <span aria-hidden="true" style={{ display: 'flex' }}>{trailing}</span>}
     </div>
   );
 };
 
 /** The on/off switch shown at the end of a toggle row. */
 export const Switch: React.FC<{ on: boolean; label: string }> = ({ on, label }) => (
-  <div role="switch" aria-checked={on} aria-label={label} className={`toggle-switch ${on ? 'on' : ''}`} style={{ flexShrink: 0 }}>
+  <div aria-hidden="true" tabIndex={-1} data-label={label} className={`toggle-switch ${on ? 'on' : ''}`} style={{ flexShrink: 0 }}>
     <div className="knob" />
   </div>
 );
@@ -117,6 +120,7 @@ export function ChoiceRow<T extends string>({ title, hint, options, value, onSel
           <button
             key={o.id}
             disabled={disabled}
+            aria-pressed={value === o.id}
             onClick={() => onSelect(o.id)}
             className={`interactive seg-pill ${value === o.id ? 'active' : ''}`}
             style={{ padding: '8px 4px', fontSize: '13px' }}

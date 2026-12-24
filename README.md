@@ -62,6 +62,13 @@ Tap any poster to open its title page:
 - **More Like This**: similar titles. AniList recommendations come first, then titles that share the most genres.
 - **Watch officially**: licensed services that carry the title (AniList streaming links). Series on licensors' YouTube channels play in the app, full screen in YouTube's own player; other services open in their own app or site (`services/officialSources.ts`). Services in the viewer's country, free ones first, come from TMDB with JustWatch's data (`providers/watchServices.ts`; needs the TMDB key).
 
+### Your own server
+
+Sign in to a [Jellyfin](https://jellyfin.org) server under **Settings > Your server** (address, user name, password). Its series and films then appear in an **On <server name>** row on Home and in their own section of Search, with their seasons, subtitles and Sub/Dub audio tracks. Where you stopped is shared with the server's other apps. Tested with Jellyfin 12.4.
+
+- A server on your home network or VPN may use plain `http://`. One reached over the internet must use `https://`.
+- **Sign out** forgets the sign-in on this device. Episodes already downloaded stay.
+
 ---
 
 ## 3. Player controls
@@ -102,6 +109,7 @@ On Android the native ExoPlayer is used. In a browser, the web player has the sa
 | Auto-Skip Intro | Skip the opening automatically when its timestamps are known |
 | Autoplay Next Episode | Advance to the next episode when the countdown finishes |
 | Theme (Appearance) | Dark / light |
+| Your server | Sign in to or out of your own Jellyfin server |
 | Data | Clear Watch History / Clear Bookmarks |
 
 ---
@@ -186,7 +194,9 @@ src/
 │   │                           fallback, AES/XOR decryption), TTL cache, timeouts, retries
 │   ├── catalogService.ts       genres, Collection, More Like This (site + AniList)
 │   ├── aniSkipService.ts       intro/outro timestamps (Jikan -> MAL id -> AniSkip)
-│   └── streamResolver.ts       stream lookup used by the app
+│   ├── streamResolver.ts       stream lookup used by the app
+│   ├── jellyfin.ts             the viewer's own server: sign-in, library, streams, progress
+│   └── library.ts              picks the server or the site for a title
 ├── services/                   historyService, themeService, playbackSession, persistentCache config
 ├── components/                 adapters over streamkit (HeroCarousel, GenrePicker), VideoPlayer, PosterCard
 ├── pages/                      Home, Search, Genre, AnimeDetail, History (Library), Settings

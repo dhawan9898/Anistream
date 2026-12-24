@@ -32,23 +32,47 @@ create policy "own rows: delete" on public.user_data for delete to authenticated
 revoke all on public.user_data from anon, authenticated;
 grant select, insert, update, delete on public.user_data to authenticated;
 
--- One account holds a handful of collections per app (up to 8 today). Without a limit anyone who
--- signs up could store any number of 2 MB rows and fill the database for everybody.
+-- Signing up is open, so what one account can store is limited: only the collections the apps have
+-- (at most 2 MB each, see user_data_size) and 12 MB together.
+-- A NEW COLLECTION IN ANY APP MUST BE ADDED HERE, and this file run again, before the app ships.
+-- Rows stored before this limit stay, and can still be updated.
 create or replace function public.user_data_row_limit() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
-  -- Two requests at once must not both see room for one more.
-  perform pg_advisory_xact_lock(hashtextextended('user_data:' || new.user_id::text, 0));
-  -- Saving a collection that exists already is an update, however it arrives (the apps upsert).
-  if not exists (select 1 from public.user_data where user_id = new.user_id and app = new.app and kind = new.kind)
-     and (select count(*) from public.user_data where user_id = new.user_id and app = new.app) >= 20 then
-    raise exception 'Too many collections stored for this account' using errcode = 'check_violation';
+  if tg_op = 'INSERT' then
+    -- Two requests at once must not both see room for one more.
+    perform pg_advisory_xact_lock(hashtextextended('user_data:' || new.user_id::text, 0));
+    -- Saving a collection that exists already is an update, however it arrives (the apps upsert);
+    -- it is checked when this runs again for the update.
+    if exists (select 1 from public.user_data where user_id = new.user_id and app = new.app and kind = new.kind) then
+      return new;
+    end if;
+  elsif new.user_id = old.user_id and new.app = old.app and new.kind = old.kind
+        and octet_length(new.data::text) <= octet_length(old.data::text) then
+    return new;
+  end if;
+
+  if tg_op = 'INSERT' or new.app <> old.app or new.kind <> old.kind then
+    if not coalesce(new.kind = any (case new.app
+         when 'anistream'  then array['history', 'bookmarks', 'episodeLog', 'titleModes', 'preferences', 'enhance']
+         when 'cinestream' then array['history', 'bookmarks', 'episodeLog', 'historyRemoved', 'preferences', 'enhance']
+         when 'mangapill'  then array['history', 'bookmarks', 'titles', 'preferences', 'categories']
+       end), false) then
+      raise exception 'Unknown collection' using errcode = 'check_violation';
+    end if;
+  end if;
+
+  if octet_length(new.data::text) + coalesce((
+       select sum(octet_length(data::text)) from public.user_data
+       where user_id = new.user_id and not (app = new.app and kind = new.kind)
+     ), 0) > 12000000 then
+    raise exception 'Too much data stored for this account' using errcode = 'check_violation';
   end if;
   return new;
 end $$;
 
 drop trigger if exists user_data_row_limit on public.user_data;
-create trigger user_data_row_limit before insert on public.user_data
+create trigger user_data_row_limit before insert or update on public.user_data
   for each row execute function public.user_data_row_limit();
 
 -- Settings > Account > Delete account. An app cannot delete a sign-in with the public key, so this

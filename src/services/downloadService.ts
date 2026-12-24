@@ -5,11 +5,13 @@
 // file says what an AniStream download is and how its stream is found.
 import { Capacitor } from '@capacitor/core';
 import { DownloadsPlugin } from '../plugins/downloadsPlugin';
-import { resolveStream } from '../providers/streamResolver';
+import type { ServerStream } from '../providers/jellyfin';
+import { resolveStream } from '../providers/library';
 import type { AnimeItem, EpisodeItem, StreamSource, SkipRange } from '../providers/aniCliCore';
 import { getUserPreferences } from './historyService';
 import { cacheRead, cacheWrite, idbDelete, idbGetAll, idbPut } from './offlineStore';
 import { fetchTimed } from 'streamkit/core/http.ts';
+import { untilAborted } from 'streamkit/core/untilAborted.ts';
 import { createDownloadQueue, type DownloadSettings, type DownloadState, type QueueRecord } from 'streamkit/core/downloadQueue.ts';
 
 export type { DownloadState };
@@ -20,6 +22,9 @@ export interface DownloadRecord extends QueueRecord {
   mode: 'sub' | 'dub';
   intro?: SkipRange;
   outro?: SkipRange;
+  /** A server's file holds every language: which one this download is for. */
+  preferredAudio?: string;
+  hasDub?: boolean;
 }
 
 export const downloadsSupported = (): boolean => Capacitor.isNativePlatform();
@@ -32,14 +37,19 @@ export const downloadId = (animeId: string, episodeId: string, mode: 'sub' | 'du
 /** What the anime CDNs expect when a source names no page of its own. */
 const DEFAULT_REFERER = 'https://zokoanime.video/';
 
-async function findStream(rec: DownloadRecord) {
-  const resolved = await resolveStream(rec.anime, rec.episode, rec.mode, { fresh: true });
+async function findStream(rec: DownloadRecord, signal?: AbortSignal) {
+  // The lookup itself cannot be stopped, but a paused or removed item must not hold up the queue.
+  const resolved = await untilAborted(resolveStream(rec.anime, rec.episode, rec.mode, { fresh: true }), signal);
   if (resolved.isFallback) throw new Error('This episode has no stream available right now.');
   return {
     url: resolved.streamUrl,
     referer: resolved.referer || DEFAULT_REFERER,
     subtitles: resolved.subtitles,
-    extra: { intro: resolved.intro, outro: resolved.outro }
+    extra: {
+      intro: resolved.intro,
+      outro: resolved.outro,
+      ...('preferredAudio' in resolved ? { preferredAudio: (resolved as ServerStream).preferredAudio, hasDub: (resolved as ServerStream).hasDub } : {})
+    }
   };
 }
 
@@ -108,7 +118,8 @@ export function sourceFromDownload(rec: DownloadRecord): StreamSource {
     masterUrl: rec.streamUrl,
     qualities: [],
     intro: rec.intro,
-    outro: rec.outro
+    outro: rec.outro,
+    ...(rec.preferredAudio ? { preferredAudio: rec.preferredAudio, hasDub: !!rec.hasDub } : {})
   };
 }
 

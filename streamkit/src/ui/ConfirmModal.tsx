@@ -101,8 +101,8 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
               padding: '11px',
               borderRadius: 'var(--radius-md)',
               border: 'none',
-              background: danger ? 'var(--accent-danger)' : 'var(--accent-primary)',
-              color: '#fff',
+              background: danger ? 'var(--danger-fill, var(--danger-solid, #be123c))' : 'var(--accent-primary)',
+              color: danger ? '#fff' : 'var(--on-accent, #fff)',
               fontSize: '14px',
               fontWeight: 700
             }}

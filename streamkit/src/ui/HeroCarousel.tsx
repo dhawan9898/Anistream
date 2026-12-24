@@ -10,6 +10,7 @@ import { Play, Plus, Check, Info } from 'lucide-react';
 import { Ambient } from './Ambient.tsx';
 import { FadeImage } from './FadeImage.tsx';
 import { prefersReducedMotion } from '../core/motion.ts';
+import { RAIL_QUERY } from './Dock.tsx';
 
 const AUTO_ADVANCE_MS = 6000;
 // After a manual swipe, wait this long before auto-advancing again.
@@ -43,6 +44,9 @@ export interface HeroCarouselProps {
   paused?: boolean;
 }
 
+/** The bar is a rail on the left (TV, tablet, desktop). */
+const onRail = () => { try { return !!window.matchMedia?.(RAIL_QUERY).matches; } catch { return false; } };
+
 /** Distance from one slide to the next (read from the layout, so any gap counts). */
 function slideStep(track: HTMLDivElement): number {
   const first = track.children[0] as HTMLElement | undefined;
@@ -60,6 +64,52 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
   // While an auto-advance slides: the slide it left, and until when.
   const advancingRef = useRef<{ from: number; until: number } | null>(null);
   const [index, setIndex] = useState<number>(0);
+  // Android keeps the page "visible" in the background, so the app says when it is left.
+  const appHiddenRef = useRef(false);
+  // Left/Right moved to another slide: which button gets focus once that slide is live.
+  const focusSideRef = useRef<'first' | 'last' | null>(null);
+  const ready = slides.length > 0;
+
+  useEffect(() => {
+    const hide = () => { appHiddenRef.current = true; };
+    const show = () => { appHiddenRef.current = false; lastTouchRef.current = Date.now(); };
+    window.addEventListener('streamkit:pause', hide);
+    window.addEventListener('streamkit:resume', show);
+    return () => {
+      window.removeEventListener('streamkit:pause', hide);
+      window.removeEventListener('streamkit:resume', show);
+    };
+  }, []);
+
+  // A TV (rail, no touch screen) starts on the main button, where the remote expects to be.
+  useEffect(() => {
+    if (!ready || paused || !onRail() || navigator.maxTouchPoints > 0) return;
+    if (document.activeElement !== document.body || document.querySelector('[data-modal-root]')) return;
+    trackRef.current?.querySelector<HTMLElement>('.hero-play')?.focus({ preventScroll: true });
+    // Only when the slides first arrive: later renders must not pull focus back.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready]);
+
+  useEffect(() => {
+    const side = focusSideRef.current;
+    if (!side) return;
+    focusSideRef.current = null;
+    const buttons = trackRef.current?.children[index]?.querySelectorAll<HTMLElement>('.hero-actions button');
+    buttons?.[side === 'first' ? 0 : buttons.length - 1]?.focus({ preventScroll: true });
+  }, [index]);
+
+  // On the rail the dots are off the remote's path: Right past the last button (or Left before the
+  // first) changes the title instead. Left on the first title still reaches the rail.
+  const onActionKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!onRail() || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+    const forward = e.key === 'ArrowRight';
+    const edge = forward ? e.currentTarget.lastElementChild : e.currentTarget.firstElementChild;
+    const next = index + (forward ? 1 : -1);
+    if (e.target !== edge || next < 0 || next >= slides.length) return;
+    e.preventDefault();
+    focusSideRef.current = forward ? 'first' : 'last';
+    choose(next);
+  };
 
   // Current slide follows the scroll position (rAF-throttled).
   useEffect(() => {
@@ -80,6 +130,13 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
     };
   }, [slides.length]);
 
+  /** A title chosen by hand. It ends an auto-advance on its way, or the next press would undo the choice. */
+  const choose = (i: number) => {
+    markTouched();
+    advancingRef.current = null;
+    goTo(i);
+  };
+
   const goTo = (i: number) => {
     const track = trackRef.current;
     if (!track) return;
@@ -90,7 +147,7 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
   useEffect(() => {
     if (slides.length < 2 || paused) return;
     const timer = window.setInterval(() => {
-      if (document.hidden || holdRef.current || prefersReducedMotion() || Date.now() - lastTouchRef.current < USER_IDLE_MS) return;
+      if (document.hidden || appHiddenRef.current || holdRef.current || prefersReducedMotion() || Date.now() - lastTouchRef.current < USER_IDLE_MS) return;
       const track = trackRef.current;
       if (!track) return;
       const current = Math.round(track.scrollLeft / slideStep(track));
@@ -139,7 +196,8 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
               <h1 className="hero-title">{slide.title}</h1>
               <p className="hero-meta">{[...slide.chips, slide.subline].filter(Boolean).join(' · ')}</p>
               {slide.description && <p className="hero-desc">{slide.description}</p>}
-              <div className="hero-actions">
+              {/* Only the slide on screen takes focus; swiping still works over the others. */}
+              <div className="hero-actions" inert={i !== index} onKeyDown={onActionKey}>
                 <button onClick={() => onPrimary(slide.key)} className="interactive btn-light hero-play">
                   <Play size={18} fill="currentColor" aria-hidden="true" />
                   <span>{primaryLabel}</span>
@@ -171,9 +229,10 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
             <button
               key={slide.key}
               role="tab"
+              tabIndex={onRail() ? -1 : undefined}
               aria-selected={i === index}
               aria-label={`Show ${slide.title}`}
-              onClick={() => { markTouched(); goTo(i); }}
+              onClick={() => choose(i)}
               className={`hero-dot${i === index ? ' active' : ''}${paused ? ' still' : ''}`}
             />
           ))}

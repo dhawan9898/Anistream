@@ -1,6 +1,7 @@
 // VideoPlayer.tsx - Premium Mobile Video Player with HLS, Gestures, & Ani-cli controls
 import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import Hls from 'hls.js';
+import { focusWhenReady } from 'streamkit/core/pageFocus.ts';
 import { RotateCcw, RotateCw, Volume2, VolumeX, Loader2, LockOpen } from 'lucide-react';
 import type { StreamSource, EpisodeItem } from '../providers/aniCliCore';
 import { getUserPreferences, saveUserPreferences } from '../services/historyService';
@@ -29,6 +30,10 @@ const PROGRESS_SAVE_INTERVAL_MS = 5000;
 // Referer the dev-server stream proxy uses when a stream carries none of its own.
 const DEV_FALLBACK_REFERER = 'https://zokoanime.video/';
 
+/** The viewer's own server allows the app itself, so its addresses are loaded as they are. */
+const playableUrl = (url: string, source: StreamSource): string =>
+  'direct' in source ? url : resolvePlayableUrl(url, source.referer, DEV_FALLBACK_REFERER);
+
 type Panel = 'audio' | 'quality' | 'speed' | 'episodes' | 'more' | 'sleep';
 
 interface VideoPlayerProps {
@@ -50,6 +55,8 @@ interface VideoPlayerProps {
   // Re-resolves the same episode in the other audio language (sub <-> dub).
   // positionSec: where the current audio is, so the other one continues there.
   onSwitchMode?: (mode: 'sub' | 'dub', positionSec: number) => void;
+  // Put focus on Play/Pause (the player was opened with a remote or keyboard).
+  focusControls?: boolean;
 }
 
 export const VideoPlayer: React.FC<VideoPlayerProps> = ({
@@ -64,7 +71,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   initialTime = 0,
   episodeList,
   onSelectEpisode,
-  onSwitchMode
+  onSwitchMode,
+  focusControls
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -273,7 +281,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       hlsRef.current = null;
     }
 
-    const streamUrl = resolvePlayableUrl(streamSource.streamUrl, streamSource.referer, DEV_FALLBACK_REFERER);
+    const streamUrl = playableUrl(streamSource.streamUrl, streamSource);
     const referer = streamSource.referer || 'https://zokoanime.video/';
     // A Retry resumes where playback stopped rather than at initialTime.
     const startAt = resumeAtRef.current ?? initialTime;
@@ -563,7 +571,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }
     }
 
-    const newUrl = resolvePlayableUrl(item.url, streamSource.referer, DEV_FALLBACK_REFERER);
+    const newUrl = playableUrl(item.url, streamSource);
     // Same manifest under another label: the level switch above is the whole
     // change. Reloading it restarted playback and threw the chosen level away.
     if (newUrl === playingUrlRef.current) return;
@@ -858,6 +866,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   // Remote / keyboard: Space or Enter toggles play when no control has focus, Left/Right seek 10 s
   // then (with a control focused they move focus, as D-pad navigation expects), F fullscreen,
   // M mute. An open panel handles Escape and Android back itself.
+  // Opened with a remote or keyboard: start on Play/Pause.
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!focusControls || !root) return;
+    return focusWhenReady(root, '.nf-play');
+  }, [focusControls]);
+
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
   useEffect(() => {
     keyHandlerRef.current = (e: KeyboardEvent) => {
@@ -910,7 +925,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   return (
     <div
       ref={containerRef}
-      className={`nf-player ${controlsVisible ? 'nf-controls-on' : ''}`}
+      className={`nf-player ${controlsVisible ? 'nf-controls-on' : ''}${isBuffering ? ' nf-buffering' : ''}`}
       style={{
         position: 'fixed',
         inset: 0,
@@ -930,6 +945,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {/* Video Element */}
       <video
         ref={videoRef}
+        // Subtitle files on another host load only for a video marked like this.
+        crossOrigin={'direct' in streamSource ? 'anonymous' : undefined}
         playsInline
         style={{ width: '100%', height: '100%', objectFit: ASPECT_RATIO_OBJECT_FIT[aspectRatioMode] }}
         onTimeUpdate={handleTimeUpdate}
@@ -950,7 +967,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             key={i}
             kind="subtitles"
             label={track.label}
-            src={resolvePlayableUrl(track.src, streamSource.referer, DEV_FALLBACK_REFERER)}
+            src={playableUrl(track.src, streamSource)}
             default={track.default}
           />
         ))}

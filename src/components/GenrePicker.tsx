@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import { CategoryPicker } from 'streamkit/ui/CategoryPicker.tsx';
-import { getGenres, type Genre } from '../providers/catalogService';
+import { DEFAULT_GENRES as genres, type Genre } from '../providers/catalogService';
 import { hapticSelection, hapticLight } from '../services/hapticsService';
 
 interface GenrePickerProps {
@@ -11,15 +11,10 @@ interface GenrePickerProps {
 }
 
 export const GenrePicker: React.FC<GenrePickerProps> = ({ open, selectedSlug, onSelect, onClose }) => {
-  const [genres, setGenres] = useState<Genre[]>([]);
-
-  useEffect(() => {
-    if (open && genres.length === 0) getGenres().then(setGenres);
-  }, [open, genres.length]);
-
+  // The list is built in, so it is there on the first frame and the dialog's focus lands in it.
   const sections = useMemo(
     () => [{ items: genres.map(g => ({ key: g.slug, name: g.name })) }],
-    [genres]
+    []
   );
 
   return (

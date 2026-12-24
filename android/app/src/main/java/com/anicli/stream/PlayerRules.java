@@ -51,6 +51,12 @@ final class PlayerRules {
                lower.contains("/m3u8/");
     }
 
+    /** Whether a request names a different episode than the one on hand. Null: it does not say. */
+    static boolean otherEpisode(String season, String episode, String newSeason, String newEpisode) {
+        if (newSeason != null && !newSeason.equals(season)) return true;
+        return newEpisode != null && !episodeNumbersMatch(newEpisode, episode);
+    }
+
     /** "3" and "3.0" and " 3 " are the same episode. */
     static boolean episodeNumbersMatch(String a, String b) {
         if (a == null || b == null) return false;
@@ -60,6 +66,25 @@ final class PlayerRules {
         } catch (Exception ignored) {
             return false;
         }
+    }
+
+    /** Whether a stream opened now should play: never with sound from a screen the viewer has left. */
+    static boolean startsNow(boolean wanted, boolean stopped, boolean inPip) {
+        return wanted && (!stopped || inPip);
+    }
+
+    /**
+     * The subtitle label a new stream starts with, null for off. Dubs start off (the listed captions are
+     * usually timed to the Japanese dialogue) unless captions were picked while watching a dub. What the
+     * viewer picked wins over the default; a stream that lists files without that label uses its default.
+     */
+    static String startingSubtitle(boolean picked, String pickedLabel, String pickedMode, String mode,
+                                   java.util.List<String> listed, String defaultLabel) {
+        boolean dub = "dub".equals(mode);
+        if (!picked) return dub ? null : defaultLabel;
+        if (pickedLabel == null || (dub && !"dub".equals(pickedMode))) return null;
+        // No files listed: the tracks are inside the stream and are matched by name once it opens.
+        return listed.isEmpty() || listed.contains(pickedLabel) ? pickedLabel : defaultLabel;
     }
 
     /** 1.0 -> "1x", 1.25 -> "1.25x". */

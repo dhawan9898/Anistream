@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Download, WifiOff } from 'lucide-react';
 import { FadeImage } from 'streamkit/ui/FadeImage.tsx';
 import { ConfirmModal } from 'streamkit/ui/ConfirmModal.tsx';
+import { EmptyState } from 'streamkit/ui/EmptyState.tsx';
 import { DownloadRow, DownloadsToolbar } from 'streamkit/ui/DownloadControls.tsx';
 import {
   downloadNext, downloadsSupported, formatBytes, getDownloadSettings, getOfflinePoster, pauseAllDownloads,
@@ -13,6 +14,7 @@ import { hapticLight, hapticMedium, hapticSuccess, hapticWarning } from '../serv
 
 interface DownloadsListProps {
   onPlay: (record: DownloadRecord) => void;
+  onBrowse?: () => void;
 }
 
 interface Group {
@@ -22,7 +24,7 @@ interface Group {
   items: DownloadRecord[];
 }
 
-export const DownloadsList: React.FC<DownloadsListProps> = ({ onPlay }) => {
+export const DownloadsList: React.FC<DownloadsListProps> = ({ onPlay, onBrowse }) => {
   const downloads = useDownloads();
   const [posters, setPosters] = useState<Record<string, string>>({});
   const [confirmingClear, setConfirmingClear] = useState(false);
@@ -57,21 +59,22 @@ export const DownloadsList: React.FC<DownloadsListProps> = ({ onPlay }) => {
 
   if (!downloadsSupported()) {
     return (
-      <div style={{ textAlign: 'center', padding: '60px 20px', color: 'var(--text-secondary)' }}>
-        <WifiOff size={40} color="var(--accent-primary)" style={{ margin: '0 auto 12px auto', opacity: 0.8 }} />
-        <p style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)', marginBottom: '6px' }}>Downloads need the Android app</p>
-        <p style={{ fontSize: '13px' }}>Install the AniStream APK to save episodes and watch them offline.</p>
-      </div>
+      <EmptyState
+        icon={<WifiOff size={40} color="var(--accent-primary)" />}
+        title="Downloads need the Android app"
+        text="Install the AniStream APK to save episodes and watch them offline."
+      />
     );
   }
 
   if (groups.length === 0) {
     return (
-      <div style={{ textAlign: 'center', padding: '60px 20px', color: 'var(--text-secondary)' }}>
-        <Download size={40} color="var(--accent-primary)" style={{ margin: '0 auto 12px auto', opacity: 0.8 }} />
-        <p style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)', marginBottom: '6px' }}>No downloads yet</p>
-        <p style={{ fontSize: '13px' }}>Tap the download button on an episode to watch it without internet.</p>
-      </div>
+      <EmptyState
+        icon={<Download size={40} color="var(--accent-primary)" />}
+        title="No downloads yet"
+        text="Tap the download button on an episode to watch it without internet."
+        action={onBrowse ? { label: 'Find something to download', onClick: onBrowse } : undefined}
+      />
     );
   }
 

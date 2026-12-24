@@ -24,8 +24,10 @@ export const DeleteDownloadConfirm: React.FC<{ name: string; open: boolean; fini
     document.body
   ) : null);
 
+const mainArea: React.CSSProperties = { flex: 1, minWidth: 0, minHeight: 44, display: 'flex', alignItems: 'center', gap: '8px' };
+
 const roundButton: React.CSSProperties = {
-  width: 36, height: 36, borderRadius: '50%', border: 'none', flexShrink: 0,
+  width: 44, height: 44, borderRadius: '50%', border: 'none', flexShrink: 0,
   display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-secondary)'
 };
 
@@ -50,21 +52,26 @@ export const DownloadRow: React.FC<DownloadRowProps> = ({ record, label, formatB
   const paused = record.state === 'paused';
   const action = (fn: () => void) => (e: React.MouseEvent) => { e.stopPropagation(); onTap?.(); fn(); };
 
-  return (
-    <div
-      onClick={() => { if (done) onPlay(); }}
-      className={done ? 'interactive' : undefined}
-      style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 4px', borderTop: '1px solid var(--border-subtle)', cursor: done ? 'pointer' : 'default' }}
-    >
-      <div style={{ width: '30px', height: '30px', borderRadius: '50%', background: done ? 'var(--accent-primary)' : 'var(--track-bg)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-        {done ? <Play size={13} fill="#fff" color="#fff" style={{ marginLeft: '1px' }} /> : <Download size={14} color="var(--text-secondary)" />}
-      </div>
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <p style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</p>
-        <p style={{ fontSize: '12px', color: failed ? 'var(--accent-danger)' : 'var(--text-secondary)', marginTop: '1px', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+  const main = (
+    <>
+      <span style={{ width: '30px', height: '30px', borderRadius: '50%', background: done ? 'var(--accent-primary)' : 'var(--track-bg)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+        {done ? <Play size={13} fill="var(--on-accent, #fff)" color="var(--on-accent, #fff)" style={{ marginLeft: '1px' }} /> : <Download size={14} color="var(--text-secondary)" />}
+      </span>
+      <span style={{ display: 'block', flex: 1, minWidth: 0 }}>
+        <span style={{ display: 'block', fontSize: '14px', fontWeight: 600, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
+        <span style={{ fontSize: '12px', color: failed ? 'var(--accent-danger)' : 'var(--text-secondary)', marginTop: '1px', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
           {downloadStatus(record, formatBytes)}
-        </p>
-      </div>
+        </span>
+      </span>
+    </>
+  );
+
+  return (
+    <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 4px', borderTop: '1px solid var(--border-subtle)' }}>
+      {/* A finished download plays from a real button, so a keyboard, a TV remote and TalkBack reach it. */}
+      {done
+        ? <button type="button" onClick={onPlay} aria-label={`Play ${label}, ${downloadStatus(record, formatBytes)}`} className="interactive" style={{ ...mainArea, border: 'none', background: 'none', padding: 0, textAlign: 'left', fontFamily: 'inherit' }}>{main}</button>
+        : <div style={mainArea}>{main}</div>}
       {record.state === 'queued' && (
         <button onClick={action(onDownloadNext)} aria-label={`Download ${label} next`} title="Download next" className="interactive glass-pill" style={roundButton}>
           <ArrowUpToLine size={15} />
@@ -98,7 +105,7 @@ export const DownloadRow: React.FC<DownloadRowProps> = ({ record, label, formatB
 };
 
 const toolbarButton: React.CSSProperties = {
-  background: 'none', border: 'none', fontSize: '13px', fontWeight: 600, minHeight: '36px',
+  background: 'none', border: 'none', fontSize: '13px', fontWeight: 600, minHeight: '44px',
   display: 'flex', alignItems: 'center', gap: '4px'
 };
 

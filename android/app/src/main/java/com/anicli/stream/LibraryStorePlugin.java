@@ -58,6 +58,14 @@ public class LibraryStorePlugin extends Plugin {
         getBridge().triggerWindowJSEvent("streamkit:resume");
     }
 
+    // The WebView is kept "visible" in the background (KeepAliveWebView), so the page is told when the
+    // app leaves the front: the moment to finish what was waiting.
+    @Override
+    protected void handleOnPause() {
+        super.handleOnPause();
+        getBridge().triggerWindowJSEvent("streamkit:pause");
+    }
+
     /** { collection } -> { rows: [text, ...] }, newest first. */
     @PluginMethod
     public void load(PluginCall call) {

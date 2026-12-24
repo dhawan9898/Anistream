@@ -113,6 +113,8 @@ export interface ExoPlayerPluginInterface {
     autoPlayNext?: boolean;
     // False when the title has no English dub (the audio panel then hides it).
     hasDub?: boolean;
+    // Languages to pick among a file's own audio tracks, e.g. "ja,jpn" (titles from a server).
+    preferredAudio?: string;
     subtitlesEnabled?: boolean;
     defaultQuality?: string;
     aspectRatio?: 'fit' | 'crop' | 'fill';

@@ -43,12 +43,19 @@ public class ExoPlayerActivity extends PlayerScreen {
         return false;
     }
 
+    /** The id the streaming site knows this episode by; null for one on the viewer's own server. */
+    private String siteIdFor(String number) {
+        String id = episodeIdFor(number);
+        return id == null || id.isEmpty() || id.startsWith("jf-") ? null : id;
+    }
+
     @Override
     void resolveNatively(final String number, final String mode, final long resumeMs,
                                  final boolean fresh, final boolean announce, final Runnable fallback) {
         final int token = ++resolveToken;
-        final String episodeId = episodeIdFor(number);
+        final String episodeId = siteIdFor(number);
         // `fresh` means the saved copy (or the last link) just failed: that one does go to the network.
+        // No id: not an episode of the streaming site (the viewer's own server), so the app looks it up.
         if (episodeId == null || (!fresh && isSaved(number, mode))) {
             fallback.run();
             return;
@@ -115,7 +122,7 @@ public class ExoPlayerActivity extends PlayerScreen {
     void onProgressTick(long duration, long position) {
         if (nativePrefetchStarted || duration <= 0 || duration - position > NATIVE_PREFETCH_REMAINING_MS) return;
         String next = nextEpisodeNumber();
-        String id = episodeIdFor(next);
+        String id = siteIdFor(next);
         if (id == null || isSaved(next, currentMode)) return;
         nativePrefetchStarted = true;
         final String mode = currentMode;
@@ -139,7 +146,7 @@ public class ExoPlayerActivity extends PlayerScreen {
     @Override
     void onSubtitlesListed() {
         final String number = episodeNumber;
-        final String id = episodeIdFor(number);
+        final String id = siteIdFor(number);
         if (!"dub".equals(currentMode) || id == null || subtitleUrlByLabel.isEmpty()
                 || introInterval == null || introInterval.startMs < 0) return;
         final long dubIntroStart = introInterval.startMs;
@@ -307,6 +314,9 @@ public class ExoPlayerActivity extends PlayerScreen {
     String defaultReferer() { return "https://zokoanime.video/"; }
 
     @Override
+    boolean canReachApp() { return ExoPlayerPlugin.isAppAlive(); }
+
+    @Override
     void addAppHeaders(Map<String, String> headers) {
         headers.put("Accept", "*/*");
         headers.put("Accept-Language", "en-US,en;q=0.9");
@@ -393,7 +403,7 @@ public class ExoPlayerActivity extends PlayerScreen {
         final String number = episodeNumber;
         final String mode = currentMode;
         final String title = animeTitle;
-        final String id = episodeIdFor(number);
+        final String id = siteIdFor(number);
         releasePlayer();
         hideProblem();
         showLoadingState();

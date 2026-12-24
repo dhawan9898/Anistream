@@ -6,8 +6,9 @@
 // back to whatever had it before (usually the button that opened it), so a TV remote user is not
 // dropped at the top of the page.
 import { useEffect, useRef, type RefObject } from 'react';
+import { noteDialogOpener } from '../core/pageFocus.ts';
 
-const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE = 'button:not([disabled]), [href], iframe, input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export function useDialogFocus<T extends HTMLElement>(open: boolean): RefObject<T | null> {
   const ref = useRef<T | null>(null);
@@ -15,6 +16,7 @@ export function useDialogFocus<T extends HTMLElement>(open: boolean): RefObject<
     if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
     const root = ref.current;
+    if (root && previous) noteDialogOpener(root, previous);
     if (root) {
       const preferred = root.querySelector<HTMLElement>('[data-autofocus]:not([disabled])')
         ?? root.querySelector<HTMLElement>('[aria-current="true"], [aria-pressed="true"], [aria-checked="true"]')

@@ -35,6 +35,27 @@ export const PosterTile: React.FC<PosterTileProps> = ({ title, image, width, cap
   const held = useRef(false);
   const cancel = () => { window.clearTimeout(timer.current); timer.current = 0; };
   useEffect(() => cancel, []);
+  // OK / Enter held down on a remote: a tap opens on release, a hold shows the preview.
+  const keyDown = useRef(false);
+
+  const holdEnter = () => {
+    keyDown.current = true;
+    held.current = false;
+    cancel();
+    timer.current = window.setTimeout(() => {
+      held.current = true;
+      // The key is still down: its repeats must not press whatever the preview focuses.
+      const swallow = (e: KeyboardEvent) => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.type === 'keyup') { window.removeEventListener('keydown', swallow, true); window.removeEventListener('keyup', swallow, true); }
+      };
+      window.addEventListener('keydown', swallow, true);
+      window.addEventListener('keyup', swallow, true);
+      preview();
+    }, LONG_PRESS_MS);
+  };
 
   const select = () => {
     onPress?.();
@@ -69,9 +90,18 @@ export const PosterTile: React.FC<PosterTileProps> = ({ title, image, width, cap
       onMouseEnter={onWarm}
       onFocus={onWarm}
       onKeyDown={e => {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(); }
+        if (e.key === 'Enter') { e.preventDefault(); if (!e.repeat) holdEnter(); }
+        else if (e.key === ' ') { e.preventDefault(); select(); }
         else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) { e.preventDefault(); preview(); }
       }}
+      onKeyUp={e => {
+        if (e.key !== 'Enter' || !keyDown.current) return;
+        keyDown.current = false;
+        cancel();
+        if (!held.current) select();
+        held.current = false;
+      }}
+      onBlur={() => { if (keyDown.current) { keyDown.current = false; cancel(); } }}
     >
       <div ref={posterRef} className="tile-poster">
         {image?.src

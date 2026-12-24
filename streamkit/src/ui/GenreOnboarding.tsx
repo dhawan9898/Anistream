@@ -80,7 +80,7 @@ export const GenreOnboarding: React.FC<GenreOnboardingProps> = ({ open, appName,
             onClick={() => onDone(picked)}
             disabled={picked.length === 0}
             className="interactive"
-            style={{ flex: 2, padding: '13px', borderRadius: 'var(--radius-md)', border: 'none', fontSize: '14px', fontWeight: 800, color: '#fff', background: 'var(--accent-primary)', opacity: picked.length === 0 ? 0.5 : 1 }}
+            style={{ flex: 2, padding: '13px', borderRadius: 'var(--radius-md)', border: 'none', fontSize: '14px', fontWeight: 800, color: 'var(--on-accent, #fff)', background: 'var(--accent-primary)', opacity: picked.length === 0 ? 0.5 : 1 }}
           >
             {picked.length === 0 ? 'Pick a genre' : `Continue with ${picked.length}`}
           </button>

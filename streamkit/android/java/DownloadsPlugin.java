@@ -149,7 +149,7 @@ public class DownloadsPlugin extends Plugin {
             String lower = url.toLowerCase(java.util.Locale.US);
             if (lower.contains(".mpd"))
                 item.setMimeType(MimeTypes.APPLICATION_MPD);
-            else if (!lower.contains(".mp4"))
+            else if (!lower.contains(".mp4") && !lower.contains(".mkv") && !lower.contains(".webm"))
                 item.setMimeType(MimeTypes.APPLICATION_M3U8);
             // Highest rendition up to the chosen height (the helper prefers
             // the best bitrate within the limit).
@@ -216,9 +216,9 @@ public class DownloadsPlugin extends Plugin {
             call.reject("id is required");
             return;
         }
-        MediaDownloads.get(getContext()).manager().removeDownload(id);
         deleteSubtitles(id);
-        call.resolve();
+        // Media3's DownloadManager may only be used from the thread that created it.
+        onMain(call, () -> MediaDownloads.get(getContext()).manager().removeDownload(id));
     }
 
     /** list() -> { downloads: [{ id, state, percent, bytes }] } */

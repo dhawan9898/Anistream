@@ -9,7 +9,7 @@
 // IndexedDB is async and holds far more than localStorage (which the cache
 // used before, capped at ~2M characters). Every call degrades to "nothing
 // stored" when IndexedDB is missing or blocked, so callers never need to
-// handle storage errors.
+// handle storage errors (except idbGetAll, see there).
 
 const DB_NAME = 'anistream-offline';
 const DB_VERSION = 1;
@@ -49,18 +49,20 @@ function openDb(): Promise<IDBDatabase | null> {
   return dbPromise;
 }
 
-function run<T>(store: StoreName, mode: IDBTransactionMode, work: (s: IDBObjectStore) => IDBRequest<T>): Promise<T | null> {
-  return openDb().then(db => new Promise<T | null>(resolve => {
-    if (!db) return resolve(null);
-    try {
-      const request = work(db.transaction(store, mode).objectStore(store));
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
+/** The request's result once its transaction is committed; rejects when anything on the way fails. */
+function transact<T>(store: StoreName, mode: IDBTransactionMode, work: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  return openDb().then(db => new Promise<T>((resolve, reject) => {
+    if (!db) return reject(new Error('Storage could not be opened'));
+    const tx = db.transaction(store, mode);
+    const request = work(tx.objectStore(store));
+    // Not on request success: a full disk can still abort the transaction, and nothing is saved then.
+    tx.oncomplete = () => resolve(request.result);
+    tx.onabort = tx.onerror = () => reject(tx.error ?? request.error ?? new Error('Storage failed'));
   }));
 }
+
+const run = <T>(store: StoreName, mode: IDBTransactionMode, work: (s: IDBObjectStore) => IDBRequest<T>): Promise<T | null> =>
+  transact(store, mode, work).catch(() => null);
 
 export function idbGet<T>(store: StoreName, key: string): Promise<T | null> {
   return run<T | undefined>(store, 'readonly', s => s.get(key) as IDBRequest<T | undefined>).then(v => v ?? null);
@@ -74,8 +76,13 @@ export async function idbDelete(store: StoreName, key: string): Promise<void> {
   await run(store, 'readwrite', s => s.delete(key));
 }
 
+/**
+ * Everything in a store. Unlike the reads above this rejects when it cannot be read: an empty answer
+ * would have the download queue delete every file as one it knows nothing about.
+ */
 export async function idbGetAll<T>(store: StoreName): Promise<T[]> {
-  return (await run<T[]>(store, 'readonly', s => s.getAll() as IDBRequest<T[]>)) ?? [];
+  if (typeof indexedDB === 'undefined') return [];
+  return transact<T[]>(store, 'readonly', s => s.getAll() as IDBRequest<T[]>);
 }
 
 // ---------------------------------------------------------------- cache store
@@ -100,6 +107,8 @@ export function cacheWrite<T>(key: string, value: T): Promise<boolean> {
   return idbPut('cache', row);
 }
 
+export const prunable = (key: IDBValidKey): boolean => !String(key).startsWith('poster:');
+
 /** Drops entries older than maxAgeMs, then the oldest beyond maxEntries. */
 export async function cachePrune(maxAgeMs: number, maxEntries: number): Promise<void> {
   const db = await openDb();
@@ -119,6 +128,8 @@ export async function cachePrune(maxAgeMs: number, maxEntries: number): Promise<
           for (let i = 0; i < keys.length - maxEntries; i++) store.delete(keys[i]);
           return;
         }
+        // Cover art of downloads lives as long as the download does (downloadService removes it).
+        if (!prunable(c.primaryKey)) { c.continue(); return; }
         if ((c.key as number) < cutoff) store.delete(c.primaryKey);
         else keys.push(c.primaryKey);
         c.continue();

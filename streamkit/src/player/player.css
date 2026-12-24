@@ -673,3 +673,8 @@ html[data-motion='reduced'] .nf-player video::-webkit-media-text-track-container
     transition: none !important;
   }
 }
+
+/* While buffering the spinner stands in for the centre button's icon; the button keeps focus. */
+.nf-player.nf-buffering .nf-play svg { opacity: 0; }
+/* Ring only: the white focus fill would swallow the white spinner. */
+.nf-player.nf-buffering .nf-play:focus-visible { background: none; }

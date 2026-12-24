@@ -80,6 +80,7 @@ export interface QueueOptions<R extends QueueRecord> {
   supported: () => boolean;
   bridge: DownloadBridge;
   store: {
+    /** Rejects when the list cannot be read: an empty list means there really are no downloads. */
     all: () => Promise<R[]>;
     put: (record: R) => Promise<unknown>;
     delete: (id: string) => Promise<unknown>;
@@ -115,7 +116,7 @@ export function downloadStatus(rec: QueueRecord, size: (bytes: number) => string
 }
 
 /** The choices for "Storage Limit" in Settings, in GB. */
-export const STORAGE_LIMITS = [{ id: '0', label: 'None' }, { id: '2', label: '2 GB' }, { id: '5', label: '5 GB' }, { id: '10', label: '10 GB' }, { id: '20', label: '20 GB' }] as const;
+export const STORAGE_LIMITS = [{ id: '0', label: 'No limit' }, { id: '2', label: '2 GB' }, { id: '5', label: '5 GB' }, { id: '10', label: '10 GB' }, { id: '20', label: '20 GB' }] as const;
 
 export function createDownloadQueue<R extends QueueRecord>(options: QueueOptions<R>) {
   const { bridge, store } = options;
@@ -124,6 +125,9 @@ export function createDownloadQueue<R extends QueueRecord>(options: QueueOptions
   let records = new Map<string, R>();
   let snapshot: R[] = [];
   let ready: Promise<void> | null = null;
+  /** The saved list has been read: until then, what is in memory is not all there is. */
+  let loaded = false;
+  let following = false;
   let pumping = false;
   const listeners = new Set<() => void>();
   const waiters = new Map<string, { resolve: () => void; reject: (err: unknown) => void }[]>();
@@ -345,53 +349,76 @@ export function createDownloadQueue<R extends QueueRecord>(options: QueueOptions
     publish();
   }
 
-  /** Loads saved downloads and starts following the native side. Safe to call repeatedly. */
+  /**
+   * Loads saved downloads and starts following the native side. Safe to call repeatedly. When the
+   * saved list cannot be read, nothing is compared or removed, and the next call tries again.
+   */
   function init(): Promise<void> {
     if (ready) return ready;
-    ready = (async () => {
-      const saved = (await store.all()).filter(r => !options.valid || options.valid(r));
-      records = new Map(saved.map(r => [r.id, r]));
-      publish();
-      if (!options.supported()) return;
-      try {
-        await bridge.addListener('downloadChanged', apply);
-        await configureNative();
-        const { downloads } = await bridge.list();
-        const native = new Map(downloads.map(d => [d.id, d]));
-        for (const rec of saved) {
-          const found = native.get(rec.id);
-          if (rec.pending) {
-            // Handed over just before the app closed.
-            if (found && found.state !== 'failed' && rec.streamUrl) {
-              records.set(rec.id, { ...rec, pending: false });
-              apply(found);
-            } else {
-              // What it waited for is looked at afresh, and a link nothing was downloaded with may be old.
-              records.set(rec.id, {
-                ...rec,
-                ...(rec.attempts ? {} : { streamUrl: '', subtitles: [] }),
-                state: rec.state === 'paused' ? 'paused' : 'queued',
-                reason: undefined
-              });
-            }
-          } else if (found) {
-            apply(found);
-          } else if (rec.state !== 'completed' && rec.state !== 'failed') {
-            // Unfinished with nothing behind it natively (e.g. app data cleared mid-way).
-            records.delete(rec.id);
-            void store.delete(rec.id).catch(() => undefined);
-          }
-        }
-        // Files without metadata can't be shown or played: free them.
-        for (const n of downloads) if (!records.has(n.id)) bridge.remove({ id: n.id }).catch(() => undefined);
-        publish();
-        globalThis.addEventListener?.('online', () => unblock('network'));
-        void pump();
-      } catch (err) {
-        console.warn('[downloads] native side unavailable:', err);
-      }
-    })();
+    ready = load().then(ok => { if (!ok) ready = null; });
     return ready;
+  }
+
+  async function load(): Promise<boolean> {
+    let stored: R[];
+    try {
+      stored = await store.all();
+    } catch (err) {
+      console.warn('[downloads] the saved list cannot be read:', err);
+      return false;
+    }
+    // What was added while the list could not be read is newer than what it says.
+    const added = new Set(records.keys());
+    const saved = stored.filter(r => !added.has(r.id) && (!options.valid || options.valid(r)));
+    records = new Map([...saved.map(r => [r.id, r] as const), ...records]);
+    loaded = true;
+    publish();
+    if (!options.supported()) return true;
+    try {
+      if (!following) {
+        await bridge.addListener('downloadChanged', apply);
+        following = true;
+      }
+      await configureNative();
+      const { downloads } = await bridge.list();
+      const native = new Map(downloads.map(d => [d.id, d]));
+      for (const id of added) {
+        const found = native.get(id);
+        if (found && !records.get(id)?.pending) apply(found);
+      }
+      for (const rec of saved) {
+        const found = native.get(rec.id);
+        if (rec.pending) {
+          // Handed over just before the app closed.
+          if (found && found.state !== 'failed' && rec.streamUrl) {
+            records.set(rec.id, { ...rec, pending: false });
+            apply(found);
+          } else {
+            // What it waited for is looked at afresh, and a link nothing was downloaded with may be old.
+            records.set(rec.id, {
+              ...rec,
+              ...(rec.attempts ? {} : { streamUrl: '', subtitles: [] }),
+              state: rec.state === 'paused' ? 'paused' : 'queued',
+              reason: undefined
+            });
+          }
+        } else if (found) {
+          apply(found);
+        } else if (rec.state !== 'completed' && rec.state !== 'failed') {
+          // Unfinished with nothing behind it natively (e.g. app data cleared mid-way).
+          records.delete(rec.id);
+          void store.delete(rec.id).catch(() => undefined);
+        }
+      }
+      // Files without metadata can't be shown or played: free them.
+      for (const n of downloads) if (!records.has(n.id)) bridge.remove({ id: n.id }).catch(() => undefined);
+      publish();
+      globalThis.addEventListener?.('online', () => unblock('network'));
+      void pump();
+    } catch (err) {
+      console.warn('[downloads] native side unavailable:', err);
+    }
+    return true;
   }
 
   // ---------------------------------------------------------------- actions
@@ -461,7 +488,8 @@ export function createDownloadQueue<R extends QueueRecord>(options: QueueOptions
     settle(id);
     await store.delete(id).catch(() => undefined);
     if (options.supported()) await bridge.remove({ id }).catch(() => undefined);
-    if (rec) await options.removed?.(rec, [...records.values()]);
+    // Without the whole list, what else needs what it shared is not known.
+    if (rec && loaded) await options.removed?.(rec, [...records.values()]);
     // Space was freed.
     unblock('space');
   }

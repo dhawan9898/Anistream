@@ -28,6 +28,8 @@ export interface ErrorReporterConfig {
   device: string;
   fetchImpl?: typeof fetch;
   storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+  /** Addresses that are the viewer's own business (their server's), blanked wherever they appear. */
+  privateHosts?: () => string[];
 }
 
 interface Report {
@@ -66,7 +68,7 @@ const QUEUE_KEY = () => `${config?.app ?? 'app'}_error_queue`;
 
 /** Removes query strings and fragments from every URL in a text (keys and tokens live there). */
 export function scrubUrls(text: string): string {
-  return text.replace(/(https?:\/\/[^\s?#"'<>]+)[?#][^\s"'<>]*/gi, '$1');
+  return text.replace(/(https?:\/\/[^\s?#"'<>]+|(?:^|[\s"'`(:=[])\/[^\s?#"'<>]*)[?#][^\s"'<>)\]]*/gi, '$1');
 }
 
 // What names the title in the details callers pass along.
@@ -83,6 +85,7 @@ export function anonymous(text: string, titles: string[] = []): string {
       : site + path.split('/').map((part, i) => (!part || /^[a-z]{1,12}$/i.test(part) || (i === 1 && /^v?\d$/i.test(part)) ? part : '#')).join('/')
   ));
   for (const title of titles) if (title.length > 2) out = out.split(title).join('[title]');
+  for (const host of config?.privateHosts?.() ?? []) if (host) out = out.split(host).join('[server]');
   return out;
 }
 
@@ -169,21 +172,26 @@ export async function flush(keepalive = false): Promise<void> {
   flushing = true;
   let sent = false;
   const batch = queue.slice(0, 25);
-  let body = JSON.stringify(batch);
+  // The server takes a bulk insert only when every row has the same keys.
+  const serialize = (rows: Report[]) => JSON.stringify(rows.map(r => ({ ...r, stack: r.stack ?? null, context: r.context ?? null })));
+  let body = serialize(batch);
   let useKeepalive = keepalive;
   if (useKeepalive) {
     while (batch.length > 1 && utf8Bytes(body) > KEEPALIVE_MAX_BYTES) {
       batch.pop();
-      body = JSON.stringify(batch);
+      body = serialize(batch);
     }
     if (utf8Bytes(body) > KEEPALIVE_MAX_BYTES) useKeepalive = false;
   }
-  try {
+  // Sent, or refused for good (a 4xx other than 401/408/429): either way a row leaves the queue,
+  // so one bad report cannot block the rest forever.
+  const refused = (status: number) => status >= 400 && status < 500 && status !== 401 && status !== 408 && status !== 429;
+  const post = async (payload: string, alive: boolean): Promise<Response> => {
     const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     // Raced as well as aborted: CapacitorHttp (Android) ignores the signal.
     const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { reject(new Error('timeout')); ctl.abort(); }, SEND_TIMEOUT_MS); });
-    const res = await Promise.race([timeout, (c.fetchImpl ?? fetch)(`${base}/rest/v1/app_errors`, {
+    return Promise.race([timeout, (c.fetchImpl ?? fetch)(`${base}/rest/v1/app_errors`, {
       method: 'POST',
       headers: {
         apikey: c.anonKey!,
@@ -191,17 +199,28 @@ export async function flush(keepalive = false): Promise<void> {
         'Content-Type': 'application/json',
         Prefer: 'return=minimal'
       },
-      body,
+      body: payload,
       signal: ctl.signal,
-      keepalive: useKeepalive
+      keepalive: alive
     })]).finally(() => clearTimeout(timer));
-    // Sent, or refused for good (a 4xx other than 401/408/429): either way they leave the queue,
-    // so one bad report cannot block the rest forever.
-    if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 408 && res.status !== 429)) {
-      const sentSet = new Set(batch);
-      queue = queue.filter(item => !sentSet.has(item));
-      persist();
-      sent = true;
+  };
+  const drop = (rows: Report[]) => {
+    const gone = new Set(rows);
+    queue = queue.filter(item => !gone.has(item));
+    persist();
+    sent = true;
+  };
+  try {
+    const res = await post(body, useKeepalive);
+    if (refused(res.status) && batch.length > 1) {
+      // One row the server does not accept fails the whole insert: send them one by one.
+      for (const row of batch) {
+        const one = await post(serialize([row]), false);
+        if (!one.ok && !refused(one.status)) break;
+        drop([row]);
+      }
+    } else if (res.ok || refused(res.status)) {
+      drop(batch);
     }
   } catch {
     // offline or the server is down: keep them for later
@@ -327,6 +346,8 @@ export function installGlobalErrorHandlers(): void {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') void flush(true);
   });
+  // Android: the page never counts as hidden (KeepAliveWebView); the app says when it is.
+  window.addEventListener('streamkit:pause', () => void flush(true));
 }
 
 /** For tests. */
