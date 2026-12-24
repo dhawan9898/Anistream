@@ -107,9 +107,8 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
     const next = index + (forward ? 1 : -1);
     if (e.target !== edge || next < 0 || next >= slides.length) return;
     e.preventDefault();
-    markTouched();
     focusSideRef.current = forward ? 'first' : 'last';
-    goTo(next);
+    choose(next);
   };
 
   // Current slide follows the scroll position (rAF-throttled).
@@ -130,6 +129,13 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
       if (frame) cancelAnimationFrame(frame);
     };
   }, [slides.length]);
+
+  /** A title chosen by hand. It ends an auto-advance on its way, or the next press would undo the choice. */
+  const choose = (i: number) => {
+    markTouched();
+    advancingRef.current = null;
+    goTo(i);
+  };
 
   const goTo = (i: number) => {
     const track = trackRef.current;
@@ -226,7 +232,7 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
               tabIndex={onRail() ? -1 : undefined}
               aria-selected={i === index}
               aria-label={`Show ${slide.title}`}
-              onClick={() => { markTouched(); goTo(i); }}
+              onClick={() => choose(i)}
               className={`hero-dot${i === index ? ' active' : ''}${paused ? ' still' : ''}`}
             />
           ))}
