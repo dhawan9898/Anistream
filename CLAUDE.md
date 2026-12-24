@@ -1,6 +1,6 @@
 # AniStream
 
-Anime app: React 19 + TypeScript + Vite in a Capacitor 8 Android shell, with a native Media3 player. Sister app: CineStream (`cine-stream` repository). Features and architecture are in `README.md` (section 8).
+Anime app: React 19 + TypeScript + Vite in a Capacitor 9 Android shell, with a native Media3 player. Sister app: CineStream (`cine-stream` repository). Features and architecture are in `README.md` (section 8).
 
 ## Checks
 
