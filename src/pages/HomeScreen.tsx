@@ -214,6 +214,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   // so it does not compete with the feed above it.
   const [forYou, setForYou] = useState<ForYou>({ picks: [], topGenres: [] });
   const historyKey = history.slice(0, 15).map(h => `${h.animeId}:${h.episodeNumber}`).join(',');
+  // A cleared history takes its rails with it.
+  useEffect(() => {
+    if (history.length > 0) return;
+    setForYou(prev => (prev.because || prev.picks.length || prev.topGenres.length ? { picks: [], topGenres: [] } : prev));
+    setNewEpisodes(prev => (prev.length ? [] : prev));
+  }, [history.length]);
   useEffect(() => {
     if (paused || history.length === 0) return;
     let cancelled = false;
@@ -343,7 +349,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       </header>
 
       {/* Featured titles - swipeable, auto-advancing (Netflix hero) */}
-      {trendingError ? (
+      {trendingError && trending.length === 0 ? (
         <div style={{ paddingTop: 'calc(var(--safe-top) + 40px)' }}>
           <ErrorState
             message="Couldn't reach the streaming site. Check your connection and try again."

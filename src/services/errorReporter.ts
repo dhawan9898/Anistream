@@ -66,7 +66,7 @@ const QUEUE_KEY = () => `${config?.app ?? 'app'}_error_queue`;
 
 /** Removes query strings and fragments from every URL in a text (keys and tokens live there). */
 export function scrubUrls(text: string): string {
-  return text.replace(/(https?:\/\/[^\s?#"'<>]+)[?#][^\s"'<>]*/gi, '$1');
+  return text.replace(/(https?:\/\/[^\s?#"'<>]+|(?:^|[\s"'`(:=[])\/[^\s?#"'<>]*)[?#][^\s"'<>)\]]*/gi, '$1');
 }
 
 // What names the title in the details callers pass along.
@@ -178,12 +178,15 @@ export async function flush(keepalive = false): Promise<void> {
     }
     if (utf8Bytes(body) > KEEPALIVE_MAX_BYTES) useKeepalive = false;
   }
-  try {
+  // Sent, or refused for good (a 4xx other than 401/408/429): either way a row leaves the queue,
+  // so one bad report cannot block the rest forever.
+  const refused = (status: number) => status >= 400 && status < 500 && status !== 401 && status !== 408 && status !== 429;
+  const post = async (payload: string, alive: boolean): Promise<Response> => {
     const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     // Raced as well as aborted: CapacitorHttp (Android) ignores the signal.
     const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => { reject(new Error('timeout')); ctl.abort(); }, SEND_TIMEOUT_MS); });
-    const res = await Promise.race([timeout, (c.fetchImpl ?? fetch)(`${base}/rest/v1/app_errors`, {
+    return Promise.race([timeout, (c.fetchImpl ?? fetch)(`${base}/rest/v1/app_errors`, {
       method: 'POST',
       headers: {
         apikey: c.anonKey!,
@@ -191,17 +194,28 @@ export async function flush(keepalive = false): Promise<void> {
         'Content-Type': 'application/json',
         Prefer: 'return=minimal'
       },
-      body,
+      body: payload,
       signal: ctl.signal,
-      keepalive: useKeepalive
+      keepalive: alive
     })]).finally(() => clearTimeout(timer));
-    // Sent, or refused for good (a 4xx other than 401/408/429): either way they leave the queue,
-    // so one bad report cannot block the rest forever.
-    if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 408 && res.status !== 429)) {
-      const sentSet = new Set(batch);
-      queue = queue.filter(item => !sentSet.has(item));
-      persist();
-      sent = true;
+  };
+  const drop = (rows: Report[]) => {
+    const gone = new Set(rows);
+    queue = queue.filter(item => !gone.has(item));
+    persist();
+    sent = true;
+  };
+  try {
+    const res = await post(body, useKeepalive);
+    if (refused(res.status) && batch.length > 1) {
+      // One row the server does not accept fails the whole insert: send them one by one.
+      for (const row of batch) {
+        const one = await post(JSON.stringify([row]), false);
+        if (!one.ok && !refused(one.status)) break;
+        drop([row]);
+      }
+    } else if (res.ok || refused(res.status)) {
+      drop(batch);
     }
   } catch {
     // offline or the server is down: keep them for later
@@ -327,6 +341,8 @@ export function installGlobalErrorHandlers(): void {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') void flush(true);
   });
+  // Android: the page never counts as hidden (KeepAliveWebView); the app says when it is.
+  window.addEventListener('streamkit:pause', () => void flush(true));
 }
 
 /** For tests. */

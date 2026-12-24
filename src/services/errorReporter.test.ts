@@ -273,3 +273,24 @@ test('anonymous handles long path without backtracking', () => {
   assert.ok(Date.now() - start < 200);
   assert.equal(out, 'https://example.test/#');
 });
+
+test('one row the server refuses does not take the rest of the batch with it', async () => {
+  const kept: string[] = [];
+  configureErrorReporter({
+    app: 'anistream', url: 'https://project.supabase.test', anonKey: 'k'.repeat(40), version: '1', device: 'd',
+    storage: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined },
+    fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+      const rows = JSON.parse(String(init?.body)) as { message: string }[];
+      if (rows.some(r => r.message === 'bad row')) return new Response('', { status: 400 });
+      kept.push(...rows.map(r => r.message));
+      return new Response(null, { status: 201 });
+    }) as typeof fetch
+  });
+  for (const m of ['first', 'bad row', 'last']) reportError('error', new Error(m));
+  await flush();
+  assert.deepEqual(kept, ['first', 'last']);
+});
+
+test('relative URLs lose their query strings too', () => {
+  assert.equal(scrubUrls('GET /api/x?token=S failed'), 'GET /api/x failed');
+});

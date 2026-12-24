@@ -144,7 +144,8 @@ export async function openUpdate(apkUrl: string): Promise<void> {
 export async function fetchReleaseNotes(version: string, repo = 'dhawan9898/Anistream'): Promise<string | null> {
   try {
     const res = await fetch(`https://api.github.com/repos/${repo}/releases/tags/v${version.replace(/^v/i, '')}`, {
-      headers: { Accept: 'application/vnd.github.v3+json' }
+      headers: { Accept: 'application/vnd.github.v3+json' },
+      signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(15_000) : undefined
     });
     if (!res.ok) return null;
     const body = ((await res.json()) as { body?: unknown }).body;

@@ -107,7 +107,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
     removeWithUndo({
       key: item.animeId,
       label: item.animeTitle,
-      commit: () => { void removeWatchHistoryItem(item.animeId).then(setHistoryList); }
+      commit: () => removeWatchHistoryItem(item.animeId).then(setHistoryList)
     });
   };
 

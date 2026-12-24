@@ -1,6 +1,6 @@
 // SearchScreen.tsx - Apple-style Spotlight search with quick topic chips,
 // fluid squircle rows, and rapid live results.
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Search as SearchIcon, X, Loader2, ArrowLeft } from 'lucide-react';
 import { SearchChips } from 'streamkit/ui/SearchChips.tsx';
 import { addRecentSearch, clearRecentSearches, getRecentSearches } from 'streamkit/core/recentSearches.ts';
@@ -17,7 +17,7 @@ interface SearchScreenProps {
   // True while this tab is the visible one (tabs stay mounted when hidden).
   active: boolean;
   onBack: () => void;
-  onSelectAnime: (anime: AnimeItem) => void;
+  onSelectAnime: (anime: AnimeItem, rect?: DOMRect) => void;
   // A search asked for from outside (a link from MangaPill); a new nonce runs it again.
   requestedQuery?: { text: string; nonce: number } | null;
 }
@@ -92,6 +92,13 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   // Search is pressed.
   const [recent, setRecent] = useState<string[]>(() => getRecentSearches(RECENT_KEY));
   const remember = (text: string) => { if (text.trim()) setRecent(addRecentSearch(RECENT_KEY, text)); };
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  // Stable, so the memoized result cards do not re-render on every keystroke.
+  const openResult = useCallback((anime: AnimeItem, rect?: DOMRect) => {
+    if (queryRef.current.trim()) setRecent(addRecentSearch(RECENT_KEY, queryRef.current));
+    onSelectAnime(anime, rect);
+  }, [onSelectAnime]);
 
   useEffect(() => {
     if (requestedQuery?.text) handleSearch(requestedQuery.text, true);
@@ -223,7 +230,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
           </h2>
           <div className="grid-collection">
             {results.map(anime => (
-              <PosterCard key={anime.id} anime={anime} onSelect={onSelectAnime} />
+              <PosterCard key={anime.id} anime={anime} onSelect={openResult} />
             ))}
           </div>
         </div>
