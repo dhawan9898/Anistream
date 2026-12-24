@@ -307,6 +307,9 @@ public class ExoPlayerActivity extends PlayerScreen {
     String defaultReferer() { return "https://zokoanime.video/"; }
 
     @Override
+    boolean canReachApp() { return ExoPlayerPlugin.isAppAlive(); }
+
+    @Override
     void addAppHeaders(Map<String, String> headers) {
         headers.put("Accept", "*/*");
         headers.put("Accept-Language", "en-US,en;q=0.9");

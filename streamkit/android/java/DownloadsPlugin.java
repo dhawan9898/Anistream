@@ -216,9 +216,9 @@ public class DownloadsPlugin extends Plugin {
             call.reject("id is required");
             return;
         }
-        MediaDownloads.get(getContext()).manager().removeDownload(id);
         deleteSubtitles(id);
-        call.resolve();
+        // Media3's DownloadManager may only be used from the thread that created it.
+        onMain(call, () -> MediaDownloads.get(getContext()).manager().removeDownload(id));
     }
 
     /** list() -> { downloads: [{ id, state, percent, bytes }] } */

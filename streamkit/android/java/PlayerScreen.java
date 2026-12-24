@@ -406,6 +406,10 @@ public abstract class PlayerScreen extends AppCompatActivity {
     };
     String defaultSubtitleLabel;
     String currentSubtitleLabel;
+    // What the viewer last picked in the subtitle menu (null: Off), and in which audio.
+    boolean subtitlePickedByViewer;
+    String pickedSubtitleLabel;
+    String pickedSubtitleMode;
     boolean subtitleSelectionInitialized = false;
 
     // Quality can come from two places, preferred in this order:
@@ -569,6 +573,8 @@ public abstract class PlayerScreen extends AppCompatActivity {
     // A retry that fires while the app is in the background must not start
     // playing audio there (onStop paused the player on purpose).
     boolean activityStopped = false;
+    // A stream opened while off screen that should play once the viewer is back.
+    boolean playWhenBack = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -594,6 +600,13 @@ public abstract class PlayerScreen extends AppCompatActivity {
         setupControlListeners();
         setupLevelSliders();
         menus = new PlayerMenus(this, this::onPanelClosed);
+
+        // Brought back after Android killed the app: the launch intent has no stream and there is no
+        // app behind this screen to send one, so it would load for ever. Home is where to go.
+        if (savedInstanceState != null && !canReachApp()) {
+            finish();
+            return;
+        }
 
         currentActivity = new java.lang.ref.WeakReference<>(this);
 
@@ -665,6 +678,13 @@ public abstract class PlayerScreen extends AppCompatActivity {
         }
         if (videoUrl != null && !videoUrl.isEmpty() && handOverTo(intent, videoUrl)) return;
         closeMenus(); // its rows belong to what played before
+        // Only the title and episode so far, and they are not the ones on screen.
+        if ((videoUrl == null || videoUrl.isEmpty()) && PlayerRules.isAnotherEpisode(
+                intent.getStringExtra("title"), intent.getStringExtra("seasonPrefix"), intent.getStringExtra("episode"),
+                animeTitle, seasonPrefix, episodeNumber)) {
+            reportProgressNow();
+            closeEpisode();
+        }
         String referer = intent.getStringExtra("referer");
         String subtitlesJson = intent.getStringExtra("subtitles");
         String qualitiesJson = intent.getStringExtra("qualities");
@@ -726,7 +746,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
         btnSkipOutro.setVisibility(View.GONE);
         skipTimesFetched = false;
         subtitleSelectionInitialized = false;
-        if (!intent.getBooleanExtra("subtitlesEnabled", true)) {
+        if (!subtitlePickedByViewer && !intent.getBooleanExtra("subtitlesEnabled", true)) {
             currentSubtitleLabel = null;
             subtitleSelectionInitialized = true;
         }
@@ -901,6 +921,20 @@ public abstract class PlayerScreen extends AppCompatActivity {
         updateKeepScreenOn();
     }
 
+    /**
+     * Another episode is on its way, so nothing of the one on screen may carry into it: not its
+     * position, its link, nor a timer that would retry it under the new number. Report progress first.
+     */
+    void closeEpisode() {
+        releasePlayer();
+        playerView.setPlayer(null);
+        updatePipParams(); // nothing plays: going home must not shrink to a window
+        pendingVideoUrl = null;
+        pendingResumeMs = -1;
+        pendingResumeEpisode = null;
+        lastKnownPositionMs = 0;
+    }
+
     // Black screen + spinner + title while JS resolves a stream - replaces
     // the old full-screen "Resolving..." overlay in the app.
     void showLoadingState() {
@@ -955,6 +989,9 @@ public abstract class PlayerScreen extends AppCompatActivity {
         pendingResumeMs = -1;
         pendingResumeEpisode = null;
         reportProgressNow();
+        if (PlayerRules.isAnotherEpisode(null, newSeason, newEpisodeNumber, animeTitle, seasonPrefix, episodeNumber)) {
+            closeEpisode();
+        }
         if (newEpisodeNumber != null) episodeNumber = newEpisodeNumber;
         if (newMode != null) currentMode = newMode;
         if (newSeason != null) {
@@ -1676,6 +1713,9 @@ public abstract class PlayerScreen extends AppCompatActivity {
 
     void selectSubtitle(String label) {
         currentSubtitleLabel = label;
+        subtitlePickedByViewer = true;
+        pickedSubtitleLabel = label;
+        pickedSubtitleMode = currentMode;
         onSubtitlePicked(label);
         if (player != null) {
             applySubtitleSelection(player.getCurrentTracks());
@@ -2099,7 +2139,8 @@ public abstract class PlayerScreen extends AppCompatActivity {
             player = null;
         }
         if (pendingVideoUrl != null) {
-            initializePlayer(pendingVideoUrl, pendingReferer, pendingSubtitlesJson, Math.max(0L, resumeAt), !activityStopped);
+            initializePlayer(pendingVideoUrl, pendingReferer, pendingSubtitlesJson, Math.max(0L, resumeAt),
+                    !activityStopped || playWhenBack);
         }
     }
 
@@ -2276,7 +2317,9 @@ public abstract class PlayerScreen extends AppCompatActivity {
             // usually the subbed release's captions, timed to the Japanese
             // dialogue, so they never line up with the English audio. They
             // can still be turned on from Audio & Subtitles.
-            currentSubtitleLabel = "dub".equals(currentMode) ? null : defaultSubtitleLabel;
+            // A choice made in this player's menu holds for what comes after it.
+            currentSubtitleLabel = PlayerRules.startingSubtitle(subtitlePickedByViewer, pickedSubtitleLabel,
+                    pickedSubtitleMode, currentMode, subtitleLabels, defaultSubtitleLabel);
             subtitleSelectionInitialized = true;
         }
         subtitleReferer = referer;
@@ -2321,7 +2364,11 @@ public abstract class PlayerScreen extends AppCompatActivity {
             player.setMediaItem(mediaItem, Math.max(0L, startPositionMs));
             player.prepare();
         }
-        player.setPlayWhenReady(completingHandover ? handoverPlays : playWhenReady);
+        // A stream can arrive after the viewer has left: it waits, and starts when they are back.
+        boolean wanted = completingHandover ? handoverPlays : playWhenReady;
+        boolean startNow = PlayerRules.startsNow(wanted, activityStopped, inPip());
+        playWhenBack = !startNow && activityStopped && (wanted || playWhenBack);
+        player.setPlayWhenReady(startNow);
 
         Player.Listener playerEvents = new Player.Listener() {
             @Override
@@ -3295,7 +3342,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
     void rebuildPlayerForEnhance() {
         if (player == null || pendingVideoUrl == null || isFinishing() || isDestroyed()) return;
         long resumeAt = Math.max(player.getCurrentPosition(), 0);
-        boolean wasPlaying = player.getPlayWhenReady();
+        boolean wasPlaying = player.getPlayWhenReady() || playWhenBack;
         player.release();
         player = null;
         initializePlayer(pendingVideoUrl, pendingReferer, pendingSubtitlesJson, resumeAt, wasPlaying);
@@ -3421,7 +3468,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
     }
 
     void updatePipParams() {
-        if (!pipSupported() || player == null) return;
+        if (!pipSupported()) return;
         try {
             setPictureInPictureParams(buildPipParams());
         } catch (IllegalStateException | IllegalArgumentException e) {
@@ -3503,6 +3550,8 @@ public abstract class PlayerScreen extends AppCompatActivity {
         activityStopped = false;
         // Back on screen: earbud and headset play/pause reach the player again.
         playerSession.attach(this, player);
+        if (playWhenBack && player != null && !awaitingStream && !showsProblem()) player.play();
+        playWhenBack = false;
     }
 
     // The app is told the player closed the moment it starts closing, not when Android gets round to
@@ -3591,6 +3640,9 @@ public abstract class PlayerScreen extends AppCompatActivity {
 
     /** "Try another server", from the message that this one does not work. */
     abstract void tryAnotherServer();
+
+    /** False when the app behind the player is gone: nothing would answer what the player asks it. */
+    boolean canReachApp() { return true; }
 
     /** Referer for a stream that came without one. */
     String defaultReferer() { return null; }

@@ -11,11 +11,28 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 @CapacitorPlugin(name = "ExoPlayerPlugin")
 public class ExoPlayerPlugin extends Plugin {
 
-    // Set on every play() call so the (separate) ExoPlayerActivity can notify
+    // The plugin of the page that is up now, so the (separate) ExoPlayerActivity can notify
     // JS listeners of in-player actions - e.g. the sub/dub toggle, which
     // requires re-resolving the stream through the JS scraper and can't be
     // done natively.
     private static ExoPlayerPlugin activeInstance;
+
+    // Every new page has a new plugin (a WebView restarted after its renderer died, too): the player's
+    // events go to that one from the start, not only once it has asked for something to be played.
+    @Override
+    public void load() {
+        activeInstance = this;
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (activeInstance == this) activeInstance = null;
+    }
+
+    /** Whether there is an app behind the player at all. */
+    static boolean isAppAlive() {
+        return activeInstance != null;
+    }
 
     // Enhance settings for cloud sync (see cloudAccount.ts): read as JSON, write back the merged copy.
     @PluginMethod
@@ -39,7 +56,6 @@ public class ExoPlayerPlugin extends Plugin {
             call.reject("Must provide a video URL");
             return;
         }
-        activeInstance = this;
 
         // ExoPlayerActivity is singleTask: if it's already open (showing its
         // loading spinner) this is delivered to it via onNewIntent instead
@@ -67,7 +83,6 @@ public class ExoPlayerPlugin extends Plugin {
             call.resolve();
             return;
         }
-        activeInstance = this;
         activity.runOnUiThread(() -> activity.setPrefetchedNext(afterEpisode, mode, intent));
         call.resolve();
     }
@@ -140,7 +155,6 @@ public class ExoPlayerPlugin extends Plugin {
     // stream arrives later through play().
     @PluginMethod
     public void open(PluginCall call) {
-        activeInstance = this;
         Intent intent = new Intent(getContext(), ExoPlayerActivity.class);
         intent.putExtra("title", call.getString("title", "AniStream"));
         intent.putExtra("art", call.getString("art"));

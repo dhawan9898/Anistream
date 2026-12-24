@@ -62,6 +62,37 @@ final class PlayerRules {
         }
     }
 
+    /**
+     * Whether what is asked for is another episode than the one on screen. A null request value means
+     * "unchanged"; with no episode on screen yet there is nothing to differ from.
+     */
+    static boolean isAnotherEpisode(String newTitle, String newSeason, String newNumber,
+                                    String title, String season, String number) {
+        if (number == null) return false;
+        return (newTitle != null && !newTitle.equals(title))
+                || (newSeason != null && !newSeason.equals(season))
+                || (newNumber != null && !episodeNumbersMatch(newNumber, number));
+    }
+
+    /** Whether a stream opened now should play: never with sound from a screen the viewer has left. */
+    static boolean startsNow(boolean wanted, boolean stopped, boolean inPip) {
+        return wanted && (!stopped || inPip);
+    }
+
+    /**
+     * The subtitle label a new stream starts with, null for off. Dubs start off (the listed captions are
+     * usually timed to the Japanese dialogue) unless captions were picked while watching a dub. What the
+     * viewer picked wins over the default; a stream that lists files without that label uses its default.
+     */
+    static String startingSubtitle(boolean picked, String pickedLabel, String pickedMode, String mode,
+                                   java.util.List<String> listed, String defaultLabel) {
+        boolean dub = "dub".equals(mode);
+        if (!picked) return dub ? null : defaultLabel;
+        if (pickedLabel == null || (dub && !"dub".equals(pickedMode))) return null;
+        // No files listed: the tracks are inside the stream and are matched by name once it opens.
+        return listed.isEmpty() || listed.contains(pickedLabel) ? pickedLabel : defaultLabel;
+    }
+
     /** 1.0 -> "1x", 1.25 -> "1.25x". */
     static String formatSpeed(float speed) {
         return (speed == Math.round(speed) ? String.valueOf(Math.round(speed)) : String.valueOf(speed)) + "x";
