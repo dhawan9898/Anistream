@@ -3,6 +3,6 @@ import { getDownloadsSnapshot, initDownloads, subscribeDownloads, type DownloadR
 
 /** Live list of downloads (newest first). Loads them from storage on first use. */
 export function useDownloads(): DownloadRecord[] {
-  useEffect(() => { void initDownloads(); }, []);
+  useEffect(() => { void initDownloads().catch(err => console.warn('[downloads] unavailable:', err)); }, []);
   return useSyncExternalStore(subscribeDownloads, getDownloadsSnapshot, getDownloadsSnapshot);
 }

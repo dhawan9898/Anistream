@@ -10,6 +10,7 @@ import type { AnimeItem, EpisodeItem, StreamSource, SkipRange } from '../provide
 import { getUserPreferences } from './historyService';
 import { cacheRead, cacheWrite, idbDelete, idbGetAll, idbPut } from './offlineStore';
 import { fetchTimed } from 'streamkit/core/http.ts';
+import { untilAborted } from 'streamkit/core/untilAborted.ts';
 import { createDownloadQueue, type DownloadSettings, type DownloadState, type QueueRecord } from 'streamkit/core/downloadQueue.ts';
 
 export type { DownloadState };
@@ -32,8 +33,9 @@ export const downloadId = (animeId: string, episodeId: string, mode: 'sub' | 'du
 /** What the anime CDNs expect when a source names no page of its own. */
 const DEFAULT_REFERER = 'https://zokoanime.video/';
 
-async function findStream(rec: DownloadRecord) {
-  const resolved = await resolveStream(rec.anime, rec.episode, rec.mode, { fresh: true });
+async function findStream(rec: DownloadRecord, signal?: AbortSignal) {
+  // The lookup itself cannot be stopped, but a paused or removed item must not hold up the queue.
+  const resolved = await untilAborted(resolveStream(rec.anime, rec.episode, rec.mode, { fresh: true }), signal);
   if (resolved.isFallback) throw new Error('This episode has no stream available right now.');
   return {
     url: resolved.streamUrl,

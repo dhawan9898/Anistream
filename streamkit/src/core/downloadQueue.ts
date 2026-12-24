@@ -390,7 +390,11 @@ export function createDownloadQueue<R extends QueueRecord>(options: QueueOptions
       } catch (err) {
         console.warn('[downloads] native side unavailable:', err);
       }
-    })();
+    })().catch(err => {
+      // The saved list could not be read: nothing is pruned, and the next call tries again.
+      ready = null;
+      throw err;
+    });
     return ready;
   }
 
