@@ -5,6 +5,7 @@ import { setRequestFailureListener } from 'streamkit/core/http.ts';
 import { setRenderErrorListener } from 'streamkit/ui/ErrorBoundary.tsx';
 import { configureErrorReporter, installGlobalErrorHandlers, reportError } from './errorReporter.ts';
 import { cloud } from './cloudAccount.ts';
+import { getServer } from './serverAccount.ts';
 import { DownloadsPlugin } from '../plugins/downloadsPlugin.ts';
 import { ExoPlayerPlugin } from '../plugins/exoPlayerPlugin.ts';
 
@@ -58,7 +59,7 @@ export function startErrorCapture(): void {
   // A screen that failed to render (the "unexpected problem" page).
   setRenderErrorListener((error, componentStack) => reportError('render', error, { componentStack }));
   // Requests to the catalogue, metadata and streaming sites that failed after their retries.
-  setRequestFailureListener(f => reportError('network', describeRequest(f.url, f.status, f.message), { status: f.status, attempts: f.attempts }));
+  setRequestFailureListener(f => getServer() && f.url.startsWith(getServer()!.url) ? undefined : reportError('network', describeRequest(f.url, f.status, f.message), { status: f.status, attempts: f.attempts }));
 
   // Sync problems (each distinct message once).
   let lastSyncError: string | null = null;

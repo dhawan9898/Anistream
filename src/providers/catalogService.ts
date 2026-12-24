@@ -21,6 +21,8 @@ import {
   REMOTE_HOST,
   type AnimeItem
 } from './aniCliCore';
+import { isServerId } from './jellyfin.ts';
+import { serverClient } from '../services/serverAccount.ts';
 import { request } from 'streamkit/core/http.ts';
 import { seasonLabels, walkSeasons, type SeasonMedia } from './seasonService.ts';
 import { freshUnlessSlow } from '../services/freshUnlessSlow.ts';
@@ -431,6 +433,7 @@ const dubCache = new Map<string, boolean | undefined>();
 // AniList suggestions) are looked up once by title.
 export async function hasDub(anime: AnimeItem): Promise<boolean | undefined> {
   if (anime.dubCount !== undefined) return anime.dubCount > 0;
+  if (isServerId(anime.id)) return serverClient()?.hasDub(anime.id).catch(() => undefined);
   if (dubCache.has(anime.id)) return dubCache.get(anime.id);
   try {
     const results = await searchAnimeLive(anime.title);
@@ -736,7 +739,14 @@ async function suggestByGenres(genreNames: string[], exclude: Set<string>): Prom
 
 const detailsCache = new Map<string, Promise<AnimeDetails>>();
 
+/** A title from the viewer's own server: what it says, and its other seasons. */
+async function serverDetails(anime: AnimeItem): Promise<AnimeDetails> {
+  const seasons = await serverClient()?.seasons(anime.id).catch(() => []) ?? [];
+  return { description: anime.description, genres: anime.genres ?? [], collection: [], seasons, suggestions: [] };
+}
+
 export function getAnimeDetails(anime: AnimeItem): Promise<AnimeDetails> {
+  if (isServerId(anime.id)) return serverDetails(anime);
   const cached = detailsCache.get(anime.id);
   if (cached) return cached;
   const pending = loadDetailsOrSaved(anime);

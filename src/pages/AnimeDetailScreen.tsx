@@ -5,7 +5,8 @@ import { Ambient } from 'streamkit/ui/Ambient.tsx';
 import { FadeImage } from 'streamkit/ui/FadeImage.tsx';
 import { ErrorState } from 'streamkit/ui/ErrorState.tsx';
 import { SlowNotice } from 'streamkit/ui/SlowNotice.tsx';
-import { getEpisodes, type AnimeItem, type EpisodeItem } from '../providers/aniCliCore';
+import { type AnimeItem, type EpisodeItem } from '../providers/aniCliCore';
+import { getEpisodes } from '../providers/library';
 import {
   toggleBookmark,
   getBookmarks,

@@ -5,7 +5,7 @@
 // file says what an AniStream download is and how its stream is found.
 import { Capacitor } from '@capacitor/core';
 import { DownloadsPlugin } from '../plugins/downloadsPlugin';
-import { resolveStream } from '../providers/streamResolver';
+import { resolveStream } from '../providers/library';
 import type { AnimeItem, EpisodeItem, StreamSource, SkipRange } from '../providers/aniCliCore';
 import { getUserPreferences } from './historyService';
 import { cacheRead, cacheWrite, idbDelete, idbGetAll, idbPut } from './offlineStore';

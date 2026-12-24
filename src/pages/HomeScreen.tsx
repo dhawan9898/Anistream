@@ -12,12 +12,13 @@ import { dismissedVersion, getDismissed, subscribeDismissed } from 'streamkit/co
 import { getPickedGenres, PICKED_GENRES_EVENT } from 'streamkit/core/onboarding.ts';
 import { NOT_INTERESTED_KEY, PICKED_GENRES_KEY } from '../services/suggestionPrefs';
 import { PosterCard } from '../components/PosterCard';
+import { ServerRail } from '../components/ServerShelf';
 import { GenrePicker } from '../components/GenrePicker';
 import { HeroCarousel } from '../components/HeroCarousel';
 import { AccountAvatarButton } from '../components/AccountAvatarButton.tsx';
 import { ErrorState } from 'streamkit/ui/ErrorState.tsx';
 import { hapticLight, hapticMedium } from '../services/hapticsService';
-import { getEpisodes } from '../providers/aniCliCore';
+import { getEpisodes } from '../providers/library';
 import { getUpcomingAnime, type UpcomingAnime } from '../providers/catalogService';
 import { checkNewEpisodes, type EpisodeWatermark } from '../services/forYou';
 import { openPreview } from '../services/previewService';
@@ -386,6 +387,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           })}
         </RailSection>
       )}
+
+      {/* The viewer's own server, when signed in; a pull to refresh asks it again. */}
+      <ServerRail width={TILE_W} onSelect={onSelectAnime} refreshKey={trendingAttempt} />
 
       {(loadingTrending || trending.length > 0) && (
         <RailSection title="Popular Anime" onSeeAll={() => { hapticLight(); onSelectGenre(POPULAR); }}>

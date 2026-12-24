@@ -24,5 +24,11 @@ apps do. What limits them is `supabase/schema.sql` and `supabase/errors.sql` (ch
 still push out or drop genuine error reports. Report text is written by the sender: treat it as untrusted.
 The files must be run again in the Supabase SQL editor after every change to them.
 
+## A viewer's own server
+The Jellyfin password is sent once to that server and not kept. The access token it returns stays in the app's
+storage on the device (and in the addresses of downloads); it is not part of backups or cloud sync, and error
+reports drop it. Because home servers rarely have certificates, the Android app allows plain HTTP; the sign-in
+form refuses `http://` for any address that is not on a local network or VPN.
+
 ## Reporting a problem
 Open a private security advisory on GitHub (Security tab) rather than a public issue.

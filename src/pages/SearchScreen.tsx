@@ -9,6 +9,7 @@ import { FadeImage } from 'streamkit/ui/FadeImage.tsx';
 import { ErrorState } from 'streamkit/ui/ErrorState.tsx';
 import { EmptyState } from 'streamkit/ui/EmptyState.tsx';
 import { PosterCard } from '../components/PosterCard';
+import { ServerResults } from '../components/ServerShelf';
 import { hapticLight, hapticSelection } from '../services/hapticsService';
 
 const RECENT_KEY = 'anistream_recent_searches';
@@ -88,6 +89,9 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
       if (seq === searchSeq.current) setLoading(false);
     }
   };
+
+  // How many of the viewer's own server's titles match: then an empty site answer is not "no results".
+  const [serverCount, setServerCount] = useState(0);
 
   // The viewer's own recent searches (kept on the device), remembered when a result is opened or
   // Search is pressed.
@@ -184,6 +188,9 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
         />
       )}
 
+      {/* The viewer's own server answers on its own, so it still works when the site search does not. */}
+      <ServerResults query={query} onSelect={openResult} onCount={setServerCount} />
+
       {loading ? (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '60px 0', gap: '10px', color: 'var(--text-secondary)' }}>
           <Loader2 size={24} className="animate-spin" color="var(--accent-primary)" />
@@ -207,16 +214,16 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
             ))}
           </div>
         </div>
-      ) : searchError ? (
+      ) : searchError && serverCount === 0 ? (
         <ErrorState message="Couldn't reach the server. Check your network connection." onRetry={() => handleSearch(query)} />
-      ) : results.length === 0 ? (
+      ) : results.length === 0 ? (serverCount > 0 ? null : (
         <EmptyState
           icon={<SearchX size={40} color="var(--accent-primary)" />}
           title={`No results for "${query}"`}
           text="Try searching with a broader title or character name."
           action={{ label: 'Clear search', onClick: () => handleSearch('') }}
         />
-      ) : (
+      )) : (
         <div style={{ padding: '16px 20px 0 20px' }}>
           <h2 className="section-title">
             Results ({results.length})

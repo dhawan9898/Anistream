@@ -49,7 +49,8 @@ public class ExoPlayerActivity extends PlayerScreen {
         final int token = ++resolveToken;
         final String episodeId = episodeIdFor(number);
         // `fresh` means the saved copy (or the last link) just failed: that one does go to the network.
-        if (episodeId == null || (!fresh && isSaved(number, mode))) {
+        // No id: not an episode of the streaming site (the viewer's own server), so the app looks it up.
+        if (episodeId == null || episodeId.isEmpty() || (!fresh && isSaved(number, mode))) {
             fallback.run();
             return;
         }

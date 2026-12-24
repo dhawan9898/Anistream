@@ -26,12 +26,13 @@ import { hapticLight } from './services/hapticsService';
 import { saveSessionProgress, applyPreferredQuality, type PlaybackSession } from './services/playbackSession';
 import { clearPlayerState, loadPlayerState, pickReloadTarget, reportIsAbout, savePlayerState, type PlayRequest } from './services/playerSession';
 import {
-  getEpisodes,
   type AnimeItem,
   type EpisodeItem,
   type StreamSource
 } from './providers/aniCliCore';
-import { resolveStream } from './providers/streamResolver';
+import { getEpisodes, isServerId, resolveStream } from './providers/library';
+import type { ServerStream } from './providers/jellyfin';
+import { stopServerReport } from './services/serverAccount';
 import { peekEpisodeInfo, warmEpisodeInfo } from './providers/episodeInfoService';
 import { handleLayerBack, useBackHandler } from 'streamkit/core/backStack.ts';
 import { useDialogFocus } from 'streamkit/ui/useDialogFocus.ts';
@@ -43,6 +44,7 @@ import {
   isEpisodeFinished,
   DEFAULT_PREFERENCES,
   saveTitlePreferredMode,
+  getEpisodeProgress,
   type UserPreferences,
   getWatchHistory,
   type WatchHistoryItem
@@ -557,7 +559,7 @@ export const App: React.FC = () => {
         return;
       }
       console.warn(`[App] reloading ${target.anime.title} E${report.episode} after a stream error`);
-      handlePlayEpisode(target.anime, target.episode, target.mode, target.startTime, { fresh: true });
+      handlePlayEpisode(target.anime, target.episode, target.mode, target.startTime, { fresh: true, afterError: true });
     });
     // The native player is the only place playback position lives - unlike
     // the web <VideoPlayer>, which reports progress via its own
@@ -570,6 +572,7 @@ export const App: React.FC = () => {
       restoredPlayerRef.current = false;
       // Kept in memory: the player's last progress report may still be on its way.
       clearPlayerState();
+      window.setTimeout(stopServerReport, 2000);
       setStreamLoading(false);
       setNativeOpen(false);
     });
@@ -624,7 +627,8 @@ export const App: React.FC = () => {
       const info = peekEpisodeInfo(anime, e.number);
       const siteTitle = e.title && e.title.trim().toLowerCase() !== `episode ${e.number}` ? e.title : undefined;
       return {
-        id: e.id,
+        // The player looks episodes up by id on the streaming site itself: not ones from a server.
+        id: isServerId(e.id) ? '' : e.id,
         number: e.number,
         title: siteTitle || info?.title,
         synopsis: info?.synopsis,
@@ -643,7 +647,10 @@ export const App: React.FC = () => {
     startPositionMs: Math.max(0, Math.round(startTime * 1000)),
     autoSkipIntro: prefs.autoSkipIntro,
     autoPlayNext: prefs.autoPlayNext,
-    hasDub: anime.dubCount === undefined ? true : anime.dubCount > 0,
+    // A server's file says itself which languages it has, and the player picks the audio track.
+    ...(isServerId(anime.id) && 'preferredAudio' in source
+      ? { hasDub: (source as ServerStream).hasDub, preferredAudio: (source as ServerStream).preferredAudio }
+      : { hasDub: anime.dubCount === undefined ? true : anime.dubCount > 0 }),
     subtitlesEnabled: prefs.subtitlesEnabled !== false,
     defaultQuality: prefs.defaultQuality,
     aspectRatio: prefs.aspectRatio || 'fit',
@@ -706,7 +713,7 @@ export const App: React.FC = () => {
     episode: EpisodeItem,
     mode: 'sub' | 'dub' = 'sub',
     startTime = 0,
-    options: { fresh?: boolean } = {}
+    options: { fresh?: boolean; afterError?: boolean } = {}
   ) => {
     // A history removal still waiting for Undo is done first, so it can't wipe what is about to play.
     commitRemoval();
@@ -779,7 +786,7 @@ export const App: React.FC = () => {
 
     try {
       const [rawSource, resolvedEpisodeList, prefs] = await Promise.all([
-        download ? Promise.resolve(sourceFromDownload(download)) : resolveStream(anime, episode, mode, { fresh: options.fresh }),
+        download ? Promise.resolve(sourceFromDownload(download)) : resolveStream(anime, episode, mode, { fresh: options.fresh, afterError: options.afterError }),
         episodeListPromise,
         getUserPreferences()
       ]);
@@ -804,6 +811,12 @@ export const App: React.FC = () => {
       if (requestId !== playRequestRef.current) return;
 
       const source = applyPreferredQuality(rawSource, prefs);
+      // Not watched on this device yet: go on where the viewer's other apps left their server's copy.
+      if (startTime === 0 && 'resumeSec' in source && (source as ServerStream).resumeSec > 30
+          && !(await getEpisodeProgress(anime.id))[episode.number]) {
+        startTime = (source as ServerStream).resumeSec;
+        if (requestId !== playRequestRef.current) return;
+      }
       const session: PlaybackSession = { anime, episode, mode, source, startTime };
       nowPlayingRef.current = session;
       setNowPlaying(session);
@@ -900,6 +913,7 @@ export const App: React.FC = () => {
     playRequestRef.current++;
     setStreamLoading(false);
     setIsPlaying(false);
+    stopServerReport();
   };
 
   // Next episode handler (manual "Next" tap) - always honored regardless of

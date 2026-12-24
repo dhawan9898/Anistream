@@ -129,6 +129,8 @@ public class ExoPlayerPlugin extends Plugin {
         intent.putExtra("subtitlesEnabled", subtitlesEnabled);
         intent.putExtra("defaultQuality", defaultQuality != null ? defaultQuality : "Auto");
         intent.putExtra("aspectRatio", aspectRatio != null ? aspectRatio : "fit");
+        String preferredAudio = call.getString("preferredAudio");
+        if (preferredAudio != null) intent.putExtra("preferredAudio", preferredAudio);
         if (spriteVtt != null && !spriteVtt.isEmpty()) intent.putExtra("spriteVtt", spriteVtt);
         putSkipRange(intent, "intro", intro);
         putSkipRange(intent, "outro", outro);
