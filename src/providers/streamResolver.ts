@@ -14,13 +14,23 @@ const REUSE_MS = 4 * 60 * 1000;
 
 interface Entry {
   promise: Promise<StreamSource>;
-  createdAt: number;
+  createdAt: number | null;
 }
 
 const entries = new Map<string, Entry>();
 
 const keyOf = (anime: AnimeItem, episode: EpisodeItem, mode: 'sub' | 'dub') =>
-  `${anime.id}|${episode.id}|${mode}`;
+  `${anime.id || anime.title}|${episode.id || episode.number}|${mode}`;
+
+function cloneSource(source: StreamSource): StreamSource {
+  return {
+    ...source,
+    subtitles: source.subtitles.map(sub => ({ ...sub })),
+    ...(source.qualities ? { qualities: source.qualities.map(q => ({ ...q })) } : {}),
+    ...(source.intro ? { intro: { ...source.intro } } : {}),
+    ...(source.outro ? { outro: { ...source.outro } } : {})
+  };
+}
 
 export interface ResolveOptions {
   // Skip anything cached/in flight (a retry, or a stream that just failed).
@@ -35,18 +45,28 @@ export function resolveStream(
 ): Promise<StreamSource> {
   const key = keyOf(anime, episode, mode);
   const existing = entries.get(key);
-  if (!options.fresh && existing && Date.now() - existing.createdAt < REUSE_MS) {
-    // Callers adjust the source they get (preferred quality), so each gets a copy.
-    return existing.promise.then(source => ({ ...source }));
+  if (!options.fresh && existing && (existing.createdAt === null || Date.now() - existing.createdAt < REUSE_MS)) {
+    // Refresh recency so the Map's insertion order behaves as an LRU.
+    entries.delete(key);
+    entries.set(key, existing);
+    // Callers adjust the source they get (preferred quality, arrays), so each gets a deep copy.
+    return existing.promise.then(cloneSource);
   }
 
-  const promise = getEpisodeStream(anime.id || anime.title, episode.id || episode.number, mode, anime.id);
-  const entry: Entry = { promise, createdAt: Date.now() };
+  const explicitEpisodeId = episode.id && episode.id !== episode.number ? episode.id : undefined;
+  const epArg = episode.number || episode.id || '1';
+  const promise = getEpisodeStream(anime.id || anime.title, epArg, mode, anime.id, explicitEpisodeId);
+  const entry: Entry = { promise, createdAt: null };
+  entries.delete(key);
   entries.set(key, entry);
   promise
     .then(source => {
       // The demo fallback is never worth reusing.
-      if (source.isFallback && entries.get(key) === entry) entries.delete(key);
+      if (source.isFallback) {
+        if (entries.get(key) === entry) entries.delete(key);
+        return;
+      }
+      entry.createdAt = Date.now();
     })
     .catch(() => {
       if (entries.get(key) === entry) entries.delete(key);
@@ -57,5 +77,5 @@ export function resolveStream(
     if (oldest === undefined) break;
     entries.delete(oldest);
   }
-  return promise.then(source => ({ ...source }));
+  return promise.then(cloneSource);
 }

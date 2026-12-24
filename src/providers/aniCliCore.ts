@@ -1,8 +1,9 @@
 // aniCliCore.ts - Port of ani-cli scraping & deobfuscation logic
 import { reportError } from '../services/errorReporter.ts';
 import { Capacitor } from '@capacitor/core';
-import { fetchTimed } from 'streamkit/core/http.ts';
+import { HttpError, request } from 'streamkit/core/http.ts';
 import { resolveHedged } from 'streamkit/providers/hedged.ts';
+import { LastGoodStore, ProviderHealth } from 'streamkit/providers/health.ts';
 import { freshUnlessSlow } from '../services/freshUnlessSlow.ts';
 import { MAX_STALE_MS, isOffline, readPersisted, writePersisted } from '../services/persistentCache.ts';
 import { recordAttempt } from 'streamkit/core/sourceStatus.ts';
@@ -99,58 +100,45 @@ export let REMOTE_HOST = DEFAULT_REMOTE_HOST;
 
 /** Points the app at the site's new address (an https origin). */
 export function setRemoteHost(host: string): void {
+  if (host === REMOTE_HOST) return;
   REMOTE_HOST = host;
+  responseCache.clear();
 }
 
 export function getApiBase(): string {
   return Capacitor.isNativePlatform() ? REMOTE_HOST : "/api-hianime";
 }
 
-// Every network step of stream resolution goes through fetchTimed (see
-// http.ts) so one hung request can't leave the player spinning forever.
-// Idempotent GETs against the site get one retry after a short backoff when
-// the failure looks transient (network error, 429, 5xx) - a single flaky
-// response shouldn't fall straight through to curated/demo fallbacks.
-async function fetchWithRetry(input: string, init?: RequestInit, retries = 1): Promise<Response> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      const res = await fetchTimed(input, init);
-      if ((res.status === 429 || res.status >= 500) && attempt < retries) {
-        await sleep(600 * (attempt + 1));
-        continue;
-      }
-      return res;
-    } catch (err) {
-      if (attempt >= retries) throw err;
-      await sleep(600 * (attempt + 1));
-    }
-  }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
-
-// Small in-memory TTL cache with in-flight de-duplication: the home screen,
+// Small in-memory LRU TTL cache with in-flight de-duplication: the home screen,
 // genre rails, detail page and player all ask for the same pages/episode
 // lists, and without this each of them hit the site separately (the fastest
 // way to get rate-limited or IP-banned). Failures are never cached.
 const responseCache = new Map<string, { expires: number; value: Promise<unknown> }>();
 const CACHE_MAX_ENTRIES = 80; // pages are large strings - keep the in-memory set modest
 
-function cached<T>(key: string, ttlMs: number, load: () => Promise<T>): Promise<T> {
+function cached<T>(key: string, ttlMs: number, load: (invalidate: () => void) => Promise<T>): Promise<T> {
   const now = Date.now();
   const hit = responseCache.get(key);
-  if (hit && hit.expires > now) return hit.value as Promise<T>;
-  const value = load();
+  if (hit && hit.expires > now) {
+    // Refresh recency so Map insertion order behaves as an LRU.
+    responseCache.delete(key);
+    responseCache.set(key, hit);
+    return hit.value as Promise<T>;
+  }
+  if (hit) responseCache.delete(key);
+  let value: Promise<T>;
+  const invalidate = () => {
+    if (responseCache.get(key)?.value === value) responseCache.delete(key);
+  };
+  value = load(invalidate);
   responseCache.set(key, { expires: now + ttlMs, value });
   value.catch(() => {
-    if (responseCache.get(key)?.value === value) responseCache.delete(key);
+    invalidate();
   });
-  if (responseCache.size > CACHE_MAX_ENTRIES) {
-    // Map iterates in insertion order - drop the oldest entry.
+  while (responseCache.size > CACHE_MAX_ENTRIES) {
     const oldest = responseCache.keys().next().value;
-    if (oldest !== undefined) responseCache.delete(oldest);
+    if (oldest === undefined) break;
+    responseCache.delete(oldest);
   }
   return value;
 }
@@ -169,35 +157,43 @@ const UPSTREAM_HEADERS: Record<string, string> = {
   get Referer() { return `${REMOTE_HOST}/`; }
 };
 
+function isListingHtmlWorthKeeping(html: string): boolean {
+  if (!html) return false;
+  const doc = parseHtml(html);
+  return doc.querySelectorAll('.film-detail, .flw-item').length > 0;
+}
+
 // Fetches a page of the streaming site as HTML. `path` may be a site path
 // ("/genre/action") or an absolute URL on the site.
-export function fetchSiteHtml(path: string): Promise<string> {
+export function fetchSiteHtml(path: string, worthKeeping?: (html: string) => boolean): Promise<string> {
   const sitePath = path.startsWith('http') ? new URL(path).pathname + new URL(path).search : path;
   // Browse pages (home, genres) are kept on disk too; searches are not.
   const persist = !sitePath.startsWith('/search');
-  return cached(`html:${sitePath}`, PAGE_TTL_MS, () => loadPersisted(`html:${sitePath}`, PAGE_TTL_MS, persist, async () => {
-    const res = await fetchWithRetry(`${getApiBase()}${sitePath}`, {
+  const keep = worthKeeping ?? (sitePath === '/home' || sitePath.startsWith('/home?') ? isListingHtmlWorthKeeping : undefined);
+  return cached(`html:${sitePath}`, PAGE_TTL_MS, invalidate => loadPersisted(`html:${sitePath}`, PAGE_TTL_MS, persist, async () => {
+    const res = await request(`${getApiBase()}${sitePath}`, {
       headers: {
         'Accept': 'text/html,application/xhtml+xml',
         ...UPSTREAM_HEADERS
       }
-    });
-    if (!res.ok) {
-      throw new Error(`GET ${sitePath} failed with HTTP ${res.status}`);
-    }
+    }, { retries: 1 });
     return res.text();
-  }, undefined, SLOW_PAGE_MS));
+  }, keep, SLOW_PAGE_MS, invalidate));
 }
 
 // Pull to refresh: browse pages saved before this moment are no longer "fresh", so the next load
 // asks the network. They still stand in when the network fails, so refreshing offline loses nothing.
 let browseRefreshedAt = 0;
 
+function isBrowseCacheKey(key: string): boolean {
+  return key.startsWith('html:') && !key.startsWith('html:/search');
+}
+
 /** Drops the cached browse pages (home feed, genre listings) so they load again from the site. */
 export function refreshBrowsePages(): void {
   browseRefreshedAt = Date.now();
   for (const key of [...responseCache.keys()]) {
-    if (key.startsWith('html:') && !key.startsWith('html:/search')) responseCache.delete(key);
+    if (isBrowseCacheKey(key)) responseCache.delete(key);
   }
 }
 
@@ -213,10 +209,12 @@ async function loadPersisted(
   // not saved, and a saved copy, when there is one, is served instead.
   worthKeeping: (value: string) => boolean = () => true,
   // How long the network may take before the saved copy is shown instead; not set = wait for it.
-  slowMs?: number
+  slowMs?: number,
+  invalidate?: () => void
 ): Promise<string> {
+  const minSavedAt = isBrowseCacheKey(key) ? browseRefreshedAt : 0;
   const saved = persist ? await readPersisted(key) : null;
-  if (saved && Date.now() - saved.savedAt < ttlMs && saved.savedAt >= browseRefreshedAt) return saved.value;
+  if (saved && Date.now() - saved.savedAt < ttlMs && saved.savedAt >= minSavedAt) return saved.value;
   // No connection: use the saved copy right away instead of waiting for the
   // request to time out.
   if (saved && isOffline() && Date.now() - saved.savedAt < MAX_STALE_MS) return saved.value;
@@ -224,6 +222,7 @@ async function loadPersisted(
     const fresh = await load();
     if (!worthKeeping(fresh)) {
       if (saved && worthKeeping(saved.value) && Date.now() - saved.savedAt < MAX_STALE_MS) return saved.value;
+      invalidate?.();
       return fresh;
     }
     if (persist) writePersisted(key, fresh);
@@ -232,11 +231,11 @@ async function loadPersisted(
   try {
     if (slowMs === undefined) return await loadAndSave();
     // After a pull to refresh the older copy is not good enough to show early.
-    const usable = saved && saved.savedAt >= browseRefreshedAt && Date.now() - saved.savedAt < STAND_IN_MAX_AGE_MS;
+    const usable = saved && saved.savedAt >= minSavedAt && Date.now() - saved.savedAt < STAND_IN_MAX_AGE_MS;
     const fresh = loadAndSave();
     const { value, standIn } = await freshUnlessSlow(fresh, usable ? saved.value : null, slowMs);
-    // The memory cache holds the saved copy now: drop it once the new page is in.
-    if (standIn) fresh.then(() => responseCache.delete(key), () => undefined);
+    // The memory cache holds the saved copy now: drop it once the new page is in (only if still this entry).
+    if (standIn) fresh.then(() => invalidate?.(), () => undefined);
     return value;
   } catch (err) {
     if (saved && Date.now() - saved.savedAt < MAX_STALE_MS) {
@@ -331,23 +330,33 @@ export function parseSearchResults(html: string): AnimeItem[] {
     if (!titleEl) return;
 
     const href = titleEl.getAttribute("href") || "";
-    const slug = href.split("/").filter(Boolean).pop() || "";
+    const cleanHref = href.split(/[?#]/)[0];
+    const slug = cleanHref.split("/").filter(Boolean).pop() || "";
     const path = sitePathOf(href);
     const rawTitle = titleEl.getAttribute("title") || titleEl.textContent?.trim() || "";
     const title = decodeHtmlEntities(rawTitle).trim();
-    const poster = posterEl?.getAttribute("data-src") || posterEl?.getAttribute("src") || "";
+    const rawPoster = (posterEl?.getAttribute("data-src") || posterEl?.getAttribute("src") || "").trim();
+    const isRelativePoster = rawPoster.startsWith("/") && !rawPoster.startsWith("//");
+    const poster = isRelativePoster ? (toWebUrl(rawPoster, REMOTE_HOST + '/') || "") : rawPoster;
+    const hasValidPoster =
+      poster.startsWith("http://") || poster.startsWith("https://") || poster.startsWith("//");
 
     // Some pages mix in non-anime cards (ad slots, "load more" tiles, slider
     // clones used for seamless looping) alongside real ones with the same
     // .film-detail markup - drop anything missing the essentials or that
     // isn't a real, distinct entry rather than surfacing it as junk.
-    const isValid = slug.length > 0 && title.length > 1 && (poster.startsWith("http") || poster.startsWith("//"));
+    const isValid = slug.length > 0 && title.length > 1 && hasValidPoster;
     if (!isValid || seenIds.has(slug)) return;
     seenIds.add(slug);
 
     const subBadge = (parentCard?.querySelector(".tick-sub") || el.querySelector(".tick-sub"))?.textContent?.trim();
     const dubBadge = (parentCard?.querySelector(".tick-dub") || el.querySelector(".tick-dub"))?.textContent?.trim();
     const epBadge = (parentCard?.querySelector(".tick-eps") || el.querySelector(".tick-eps"))?.textContent?.trim();
+    const parseCount = (val: string | undefined): number | undefined => {
+      if (!val) return undefined;
+      const n = parseInt(val, 10);
+      return Number.isFinite(n) && n >= 0 ? n : undefined;
+    };
 
     results.push({
       id: slug,
@@ -355,9 +364,9 @@ export function parseSearchResults(html: string): AnimeItem[] {
       poster,
       path,
       type: parseTypeBadge(el),
-      subCount: subBadge ? parseInt(subBadge, 10) : (epBadge ? parseInt(epBadge, 10) : undefined),
+      subCount: parseCount(subBadge) ?? parseCount(epBadge),
       // 0 = the site lists no dub for this title; undefined (other sources) = unknown.
-      dubCount: dubBadge ? parseInt(dubBadge, 10) : 0
+      dubCount: parseCount(dubBadge) ?? 0
     });
   });
 
@@ -440,26 +449,22 @@ export function parseEpisodeList(json: string): EpisodeItem[] {
 async function loadEpisodes(animeId: string): Promise<EpisodeItem[]> {
   let numericId = animeId.includes("-") ? animeId.split("-").pop() : animeId;
   let endpoint = `${getApiBase()}/api/theme/episode/list/${numericId}`;
-  let res = await fetchWithRetry(endpoint, { headers: UPSTREAM_HEADERS });
-
-  if (!res.ok) {
+  let res: Response;
+  try {
+    res = await request(endpoint, { headers: UPSTREAM_HEADERS }, { retries: 1 });
+  } catch (err) {
+    if (!(err instanceof HttpError)) throw err;
     // The site may have re-numbered the title: find it again by name, but
     // only accept the very same slug - never a different show that
     // happens to be the first search result.
     const slugBase = animeId.replace(/-[0-9]+$/, '');
-    if (slugBase) {
-      const found = await searchAnimeLive(slugBase.replace(/-/g, ' '));
-      const same = found.find(r => r.id.replace(/-[0-9]+$/, '') === slugBase);
-      const newNumericId = same?.id.split("-").pop();
-      if (newNumericId && /^\d+$/.test(newNumericId) && newNumericId !== numericId) {
-        endpoint = `${getApiBase()}/api/theme/episode/list/${newNumericId}`;
-        res = await fetchTimed(endpoint, { headers: UPSTREAM_HEADERS });
-      }
-    }
-  }
-
-  if (!res.ok) {
-    throw new Error(`Episodes fetch failed with HTTP ${res.status}`);
+    if (!slugBase) throw err;
+    const found = await searchAnimeLive(slugBase.replace(/-/g, ' '));
+    const same = found.find(r => r.id.replace(/-[0-9]+$/, '') === slugBase);
+    const newNumericId = same?.id.split("-").pop();
+    if (!newNumericId || !/^\d+$/.test(newNumericId) || newNumericId === numericId) throw err;
+    endpoint = `${getApiBase()}/api/theme/episode/list/${newNumericId}`;
+    res = await request(endpoint, { headers: UPSTREAM_HEADERS }, { retries: 1 });
   }
 
   // A firewall or error page instead of JSON is a failure, not "this title has no episodes".
@@ -528,37 +533,57 @@ export async function decryptToken(enc: string): Promise<string> {
   }
 }
 
+function hostOf(rawUrl: string): string {
+  try { return new URL(rawUrl).hostname || '(unknown)'; } catch { return '(relative)'; }
+}
+
 // Fetch servers and resolve stream
 export async function getEpisodeStream(
-  animeTitleOrId: string, 
+  animeTitleOrId: string,
   episodeIdOrNumber: string = '1',
   mode: 'sub' | 'dub' = 'sub',
-  animeId?: string
+  animeId?: string,
+  episodeId?: string
 ): Promise<StreamSource> {
+  const explicitEpId = episodeId && /^\d+$/.test(episodeId) ? episodeId : '';
+  const epNum = episodeIdOrNumber.replace(/^.*-ep-/, '').replace(/[^0-9.]/g, '') || '1';
+
   // 1. First priority: Invoke real ani-cli bridge (when running in Vite dev mode).
   if (!Capacitor.isNativePlatform()) {
     try {
       const rawAnimeId = animeId || animeTitleOrId;
       const cleanQuery = rawAnimeId.replace(/-[0-9]+$/, '').replace(/-/g, ' ');
-      const epNum = episodeIdOrNumber.replace(/^.*-ep-/, '').replace(/[^0-9.]/g, '') || '1';
-      const bridgeUrl = `/api/ani-cli/stream?query=${encodeURIComponent(cleanQuery)}&ep=${encodeURIComponent(epNum)}&mode=${mode}&animeId=${encodeURIComponent(rawAnimeId)}`;
-      console.log("[aniCliCore] Requesting stream from bridge:", bridgeUrl);
-      const res = await fetchTimed(bridgeUrl);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.streamUrl) {
-          console.log("[aniCliCore] Received stream from bridge successfully:", data);
-          return {
-            streamUrl: data.streamUrl,
-            quality: data.qualities?.[0]?.quality || "1080p",
-            subtitles: parseSubtitleTracks(data.subtitles),
-            referer: data.referer || `${REMOTE_HOST}/`,
-            masterUrl: data.streamUrl,
-            qualities: data.qualities || [{ quality: "1080p", url: data.streamUrl }],
-            intro: parseSkipRange(data.intro),
-            outro: parseSkipRange(data.outro)
-          };
-        }
+      const epIdParam = explicitEpId ? `&episodeId=${encodeURIComponent(explicitEpId)}` : '';
+      const bridgeUrl = `/api/ani-cli/stream?query=${encodeURIComponent(cleanQuery)}&ep=${encodeURIComponent(epNum)}&mode=${mode}&animeId=${encodeURIComponent(rawAnimeId)}${epIdParam}`;
+      console.log(`[aniCliCore] Requesting stream from bridge: animeId="${rawAnimeId}" ep=${epNum} mode=${mode}`);
+      const res = await request(bridgeUrl, undefined, { retries: 0 });
+      const data = (await res.json().catch(() => null)) as {
+        streamUrl?: string;
+        rawStreamUrl?: string;
+        qualities?: { quality: string; url: string }[];
+        subtitles?: unknown;
+        referer?: string;
+        intro?: unknown;
+        outro?: unknown;
+        spriteVtt?: string;
+      } | null;
+      if (data?.streamUrl) {
+        const subCount = Array.isArray(data.subtitles) ? data.subtitles.length : 0;
+        console.log(`[aniCliCore] Received stream from bridge: host=${hostOf(data.rawStreamUrl || data.streamUrl)} subtitles=${subCount}`);
+        const qualities = Array.isArray(data.qualities) && data.qualities.length > 0
+          ? data.qualities
+          : [{ quality: "Auto", url: data.streamUrl }];
+        return {
+          streamUrl: data.streamUrl,
+          quality: qualities[0]?.quality || "Auto",
+          subtitles: parseSubtitleTracks(data.subtitles),
+          referer: data.referer || `${REMOTE_HOST}/`,
+          masterUrl: data.streamUrl,
+          qualities,
+          intro: parseSkipRange(data.intro),
+          outro: parseSkipRange(data.outro),
+          ...(typeof data.spriteVtt === 'string' && data.spriteVtt ? { spriteVtt: data.spriteVtt } : {})
+        };
       }
     } catch (err) {
       console.warn("[aniCliCore] bridge call failed, falling back to direct scraper:", err);
@@ -566,11 +591,10 @@ export async function getEpisodeStream(
   }
 
   // 2. Secondary fallback (and primary path on Capacitor Native App): direct scrape
+  let rootError: unknown = undefined;
   try {
-    let targetEpisodeId = episodeIdOrNumber;
-    // Resolve targetEpisodeId if needed (e.g. if it is an episode number like '1' rather than an episode data-id)
-    const isDataId = /^\d{4,}$/.test(episodeIdOrNumber);
-    if (!isDataId) {
+    let targetEpisodeId = explicitEpId;
+    if (!targetEpisodeId) {
       let numericAnimeId = (animeId || animeTitleOrId).includes("-") ? (animeId || animeTitleOrId).split("-").pop() : "";
       if (!numericAnimeId || !/^\d+$/.test(numericAnimeId)) {
         // Only the very same title counts: the first search result can be a different show
@@ -580,46 +604,49 @@ export async function getEpisodeStream(
       }
       if (numericAnimeId && /^\d+$/.test(numericAnimeId)) {
         const list = await getEpisodes(numericAnimeId);
-        const epNum = episodeIdOrNumber.replace(/^.*-ep-/, '').replace(/[^0-9.]/g, '') || '1';
-        // Match by exact episode ID first; if none matches (e.g. targetEpisodeId was '1'), match by episode number
-        const match = list.find(e => e.id === targetEpisodeId) || list.find(e => e.number === epNum || e.number === episodeIdOrNumber || e.id === episodeIdOrNumber);
+        // Match by episode number first so a 4-digit episode number (e.g. "1100") is never
+        // confused with another episode's site data-id; fall back to exact id match for legacy callers.
+        const match = list.find(e => e.number === epNum || e.number === episodeIdOrNumber)
+          || list.find(e => e.id === episodeIdOrNumber);
         if (match && match.id) {
           targetEpisodeId = match.id;
         }
       }
-      // Still an episode number, not the site's episode id: asking the servers endpoint with it
+      // Still no site episode id: asking the servers endpoint with an episode number
       // would return whatever episode of whatever show has that id.
-      if (!/^\d{4,}$/.test(targetEpisodeId)) {
+      if (!targetEpisodeId || !/^\d+$/.test(targetEpisodeId)) {
         throw new SourceUnavailableError(`Episode ${episodeIdOrNumber} could not be found for this title`);
       }
     }
 
     const endpoint = `${getApiBase()}/api/theme/episode/servers?episodeId=${targetEpisodeId}`;
-    const res = await fetchWithRetry(endpoint, { headers: UPSTREAM_HEADERS });
-    if (!res.ok) {
-      throw new Error(`servers endpoint returned HTTP ${res.status} for episodeId=${targetEpisodeId}`);
-    }
-    const data = await res.json();
+    const res = await request(endpoint, { headers: UPSTREAM_HEADERS }, { retries: 1 });
+    const data = (await res.json().catch(() => null)) as { html?: unknown } | null;
 
-    if (data.html) {
+    if (data && typeof data.html === 'string' && data.html) {
       const hashes = pickServerHashes(data.html, mode);
       if (hashes.length === 0) {
         console.warn("[aniCliCore] Direct scrape: no server entry found in servers HTML for mode", mode);
       }
-      // Every server of the requested audio type, hedged: see
-      // resolveFirstServer.
-      const source = await resolveFirstServer(hashes, targetEpisodeId, mode);
+      // Every healthy server of the requested audio type, hedged: see resolveFirstServer.
+      let lastServerErr: unknown = undefined;
+      const source = await resolveFirstServer(hashes, targetEpisodeId, mode, resolveEmbed, HEDGE_DELAY_MS, err => {
+        lastServerErr = err;
+      });
       if (source) return source;
+      if (lastServerErr !== undefined) rootError = lastServerErr;
     } else {
-      console.warn("[aniCliCore] Direct scrape: servers endpoint response had no 'html' field", data);
+      console.warn("[aniCliCore] Direct scrape: servers endpoint response had no 'html' field");
     }
   } catch (err) {
     console.warn("[aniCliCore] Direct scrape threw:", err);
+    rootError = err;
   }
 
-  // Every real source failed. Never substitute other content (the old demo
-  // clip) - the caller shows an error with Retry instead.
+  // Every real source failed. Preserve root-cause errors instead of masking them.
   console.error(`[aniCliCore] All stream sources failed for "${animeTitleOrId}" ep ${episodeIdOrNumber} (${mode})`);
+  if (rootError instanceof Error) throw rootError;
+  if (rootError !== undefined) throw new SourceUnavailableError(`No ${mode} server could play episode ${episodeIdOrNumber}`, { cause: rootError });
   throw new SourceUnavailableError(`No ${mode} server could play episode ${episodeIdOrNumber}`);
 }
 
@@ -633,8 +660,8 @@ export function pickSameTitle(results: AnimeItem[], query: string): AnimeItem | 
 
 // Thrown when no server can serve an episode right now.
 export class SourceUnavailableError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'SourceUnavailableError';
   }
 }
@@ -642,6 +669,17 @@ export class SourceUnavailableError extends Error {
 // If the server being tried hasn't produced a stream after this long, the
 // next one is started alongside it.
 const HEDGE_DELAY_MS = 1500;
+
+/** Persisted server cooldown state and global last-working embed host. */
+export const SERVER_HEALTH_KEY = 'anistream:server-health';
+export const LAST_GOOD_SERVER_KEY = 'anistream:last-good-server';
+const LAST_GOOD_GLOBAL = 'global';
+const serverHealth = new ProviderHealth({
+  storageKey: SERVER_HEALTH_KEY,
+  failsBeforeCooldown: 3,
+  cooldownMs: 10 * 60 * 1000
+});
+const lastGoodServer = new LastGoodStore(LAST_GOOD_SERVER_KEY, 10);
 
 // Resolves the first server (of `hashes`, in the site's preference order)
 // that yields a playable stream. Servers aren't tried strictly one after
@@ -655,13 +693,15 @@ export function resolveFirstServer(
   episodeId: string,
   mode: 'sub' | 'dub',
   resolve: (hash: string, episodeId: string, mode: 'sub' | 'dub') => Promise<StreamSource | null> = resolveEmbed,
-  hedgeDelayMs = HEDGE_DELAY_MS
+  hedgeDelayMs = HEDGE_DELAY_MS,
+  onServerError?: (err: unknown) => void
 ): Promise<StreamSource | null> {
   return resolveHedged(hashes, hash => resolve(hash, episodeId, mode), {
     hedgeDelayMs,
     onError: err => {
       console.warn(`[aniCliCore] episodeId=${episodeId} server failed:`, err);
       reportError('provider', err, { episodeId, mode });
+      onServerError?.(err);
     }
   });
 }
@@ -669,6 +709,8 @@ export function resolveFirstServer(
 // Server hashes to try, best first: every server tagged with the requested
 // audio type, or - only when the episode has none of that type at all -
 // whatever servers exist (better than nothing; the player labels the mode).
+// Disabled hosts are filtered out BEFORE slicing to 4, and healthy/last-good
+// hosts are tried ahead of cooling-down hosts without ever dropping all candidates.
 function pickServerHashes(serversHtml: string, mode: 'sub' | 'dub'): string[] {
   const doc = parseHtml(serversHtml);
   const hashesOf = (selector: string) => Array.from(doc.querySelectorAll(selector))
@@ -677,7 +719,25 @@ function pickServerHashes(serversHtml: string, mode: 'sub' | 'dub'): string[] {
   const preferred = hashesOf(`[data-type="${mode}"][data-hash]`);
   // Prefer the requested audio mode; fall back to available servers if requested mode has none
   const list = preferred.length > 0 ? preferred : hashesOf("[data-hash]");
-  return Array.from(new Set(list)).slice(0, 4);
+  const lastGoodHost = lastGoodServer.get(LAST_GOOD_GLOBAL);
+  const lastGood: string[] = [];
+  const healthy: string[] = [];
+  const cooling: string[] = [];
+  for (const hash of new Set(list)) {
+    const embedUrl = decodeEmbedUrl(hash);
+    if (!embedUrl) continue;
+    let host = '';
+    try { host = new URL(embedUrl).hostname.toLowerCase(); } catch { continue; }
+    if (!host || isServerDisabled(host)) continue;
+    if (serverHealth.isCoolingDown(host)) {
+      cooling.push(hash);
+    } else if (lastGoodHost && host === lastGoodHost) {
+      lastGood.push(hash);
+    } else {
+      healthy.push(hash);
+    }
+  }
+  return [...lastGood, ...healthy, ...cooling].slice(0, 4);
 }
 
 function decodeEmbedUrl(hash: string): string | null {
@@ -699,6 +759,7 @@ interface RawTrack { file?: string; src?: string; kind?: string; label?: string;
 // Shape of the inline `window.__P` embed payload (only what we read).
 export interface EmbedPayload {
   src?: unknown;
+  backup_src?: unknown;
   subtitles?: RawTrack[];
   skip?: { intro?: unknown; outro?: unknown };
   sprite_vtt?: unknown;
@@ -713,15 +774,17 @@ interface SourcesJson {
   enc?: string;
 }
 
-function parseSubtitleTracks(tracks: unknown): SubtitleTrack[] {
+function parseSubtitleTracks(tracks: unknown, baseUrl?: string): SubtitleTrack[] {
   if (!Array.isArray(tracks)) return [];
   const seen = new Set<string>();
   const out: SubtitleTrack[] = [];
   for (const t of tracks as RawTrack[]) {
-    const src = t?.file || t?.src;
-    const kind = String(t?.kind || "captions").toLowerCase();
-    if (!src || typeof src !== "string" || (kind !== "captions" && kind !== "subtitles")) continue;
-    if (seen.has(src)) continue;
+    if (!t || typeof t !== 'object') continue;
+    const rawSrc = t.file || t.src;
+    const kind = String(t.kind || "captions").toLowerCase();
+    if (!rawSrc || typeof rawSrc !== "string" || (kind !== "captions" && kind !== "subtitles")) continue;
+    const src = baseUrl ? toWebUrl(rawSrc, baseUrl) : rawSrc.trim();
+    if (!src || seen.has(src)) continue;
     seen.add(src);
     out.push({ src, label: t.label || t.lang || "English", default: t.default === true });
   }
@@ -739,60 +802,67 @@ async function resolveEmbed(hash: string, episodeId: string, mode: 'sub' | 'dub'
   const embedUrl = decodeEmbedUrl(hash);
   if (!embedUrl) return null;
   let host = '';
-  try { host = new URL(embedUrl).hostname; } catch { return null; }
+  try { host = new URL(embedUrl).hostname.toLowerCase(); } catch { return null; }
   if (isServerDisabled(host)) return null;
   const started = Date.now();
   try {
     const source = await resolveEmbedPage(embedUrl, episodeId, mode);
-    recordAttempt(SOURCE_STATUS_KEY, host, !!source, Date.now() - started);
+    const ok = !!source;
+    recordAttempt(SOURCE_STATUS_KEY, host, ok, Date.now() - started);
+    serverHealth.record(host, ok);
+    if (ok) lastGoodServer.remember(LAST_GOOD_GLOBAL, host);
     return source;
   } catch (err) {
     recordAttempt(SOURCE_STATUS_KEY, host, false, Date.now() - started);
+    serverHealth.record(host, false);
     throw err;
   }
 }
 
 async function resolveEmbedPage(embedUrl: string, episodeId: string, mode: 'sub' | 'dub'): Promise<StreamSource | null> {
-  console.log(`[aniCliCore] episodeId=${episodeId} mode=${mode} resolved embedUrl:`, embedUrl);
-  const embedRes = await fetchTimed(embedUrl, {
+  console.log(`[aniCliCore] episodeId=${episodeId} mode=${mode} embed host=${hostOf(embedUrl)}`);
+  const embedRes = await request(embedUrl, {
     headers: {
       ...UPSTREAM_HEADERS,
       'Referer': `${REMOTE_HOST}/`
     }
-  }, 7000);
-  if (!embedRes.ok) return null;
+  }, { timeoutMs: 7000, retries: 1 });
   const embedHtml = await embedRes.text();
-  const embedOrigin = new URL(embedUrl).origin;
+  const effectiveEmbedUrl = embedRes.url || embedUrl;
+  let embedOrigin: string;
+  try {
+    embedOrigin = new URL(effectiveEmbedUrl).origin;
+  } catch {
+    embedOrigin = new URL(embedUrl).origin;
+  }
 
   // Current embeds carry the whole payload inline (window.__P, XOR-obfuscated);
   // older ones expose a sources endpoint keyed by a data-id.
   const inline = parseEmbedPayload(embedHtml);
   if (inline) {
-    const src = typeof inline.src === 'string' ? inline.src : '';
-    if (!src) return null;
-    return sourceFrom(
-      src,
-      embedOrigin,
-      (Array.isArray(inline.subtitles) ? inline.subtitles : []).filter(t => !!t && typeof t === 'object').map(t => ({ ...t, file: t.src, kind: 'captions' })),
-      parseSkipRange(inline.skip?.intro),
-      parseSkipRange(inline.skip?.outro),
-      typeof inline.sprite_vtt === 'string' ? inline.sprite_vtt : undefined
-    );
+    const primarySrc = typeof inline.src === 'string' ? inline.src : '';
+    const backupSrc = typeof inline.backup_src === 'string' ? inline.backup_src : '';
+    const rawTracks = Array.isArray(inline.subtitles) ? inline.subtitles : [];
+    const intro = parseSkipRange(inline.skip?.intro);
+    const outro = parseSkipRange(inline.skip?.outro);
+    const spriteVtt = typeof inline.sprite_vtt === 'string' ? inline.sprite_vtt : findSpriteVtt(rawTracks);
+    return (primarySrc ? sourceFrom(primarySrc, embedOrigin, rawTracks, intro, outro, spriteVtt) : null)
+      ?? (backupSrc ? sourceFrom(backupSrc, embedOrigin, rawTracks, intro, outro, spriteVtt) : null);
   }
 
   const idMatch = embedHtml.match(/data-id="(\d+)"/i);
   if (!idMatch) return null;
 
   const sourcesUrl = `${embedOrigin}/stream/getSourcesNew?id=${idMatch[1]}`;
-  const sourcesRes = await fetchTimed(sourcesUrl, {
+  const sourcesRes = await request(sourcesUrl, {
     headers: {
       ...UPSTREAM_HEADERS,
-      'Referer': embedUrl,
+      'Referer': effectiveEmbedUrl,
       'X-Requested-With': 'XMLHttpRequest'
     }
-  }, 7000);
-  if (!sourcesRes.ok) return null;
-  const sourcesJson = (await sourcesRes.json()) as SourcesJson;
+  }, { timeoutMs: 7000, retries: 1 });
+  const sourcesJson = (await sourcesRes.json().catch(() => null)) as SourcesJson | null;
+  if (!sourcesJson || typeof sourcesJson !== 'object') return null;
 
   let rawStreamUrl = "";
   let intro = parseSkipRange(sourcesJson.intro);
@@ -816,7 +886,7 @@ async function resolveEmbedPage(embedUrl: string, episodeId: string, mode: 'sub'
   }
   if (!rawStreamUrl || typeof rawStreamUrl !== "string") return null;
 
-  console.log(`[aniCliCore] episodeId=${episodeId} mode=${mode} RESOLVED STREAM URL:`, rawStreamUrl);
+  console.log(`[aniCliCore] episodeId=${episodeId} mode=${mode} resolved stream host=${hostOf(rawStreamUrl)}`);
   console.log(`[aniCliCore] episodeId=${episodeId} skip markers: intro=`, intro, 'outro=', outro);
 
   return sourceFrom(rawStreamUrl, embedOrigin, tracks, intro, outro, findSpriteVtt(tracks));
@@ -862,24 +932,19 @@ function sourceFrom(
 ): StreamSource | null {
   // The address comes from a third-party page: relative ones are resolved against the embed, and
   // anything but a web address (javascript:, data:, garbage) is not a stream.
-  const streamUrl = toWebUrl(rawStreamUrl, embedOrigin + '/');
+  const baseUrl = embedOrigin + '/';
+  const streamUrl = toWebUrl(rawStreamUrl, baseUrl);
   if (!streamUrl) return null;
-  rawStreamUrl = streamUrl;
-  const subtitles = parseSubtitleTracks(tracks);
+  const subtitles = parseSubtitleTracks(tracks, baseUrl);
+  const resolvedSpriteVtt = spriteVtt ? (toWebUrl(spriteVtt, baseUrl) ?? undefined) : undefined;
   return {
-    streamUrl: rawStreamUrl,
+    streamUrl,
     quality: "Auto",
     subtitles,
-    referer: embedOrigin + '/',
-    spriteVtt,
-    masterUrl: rawStreamUrl,
-    qualities: [
-      { quality: "Auto", url: rawStreamUrl },
-      { quality: "1080p", url: rawStreamUrl },
-      { quality: "720p", url: rawStreamUrl },
-      { quality: "480p", url: rawStreamUrl },
-      { quality: "360p", url: rawStreamUrl }
-    ],
+    referer: baseUrl,
+    spriteVtt: resolvedSpriteVtt,
+    masterUrl: streamUrl,
+    qualities: [{ quality: "Auto", url: streamUrl }],
     intro,
     outro
   };

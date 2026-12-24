@@ -44,27 +44,85 @@ const DEFAULT_TIMEOUT_MS = 15000;
 const DEFAULT_RETRIES = 2;
 const BACKOFF_BASE_MS = 500;
 const BACKOFF_MAX_MS = 5000;
-const MAX_CONCURRENT = 6;
+const RETRY_AFTER_MAX_MS = 60_000;
+const MAX_PER_HOST = 3;
+const MAX_GLOBAL = 8;
 const CACHE_MAX_ENTRIES = 150;
 
 // ------------------------------------------------------------ concurrency
 
-let active = 0;
-const waiting: (() => void)[] = [];
+interface SlotWaiter {
+  host: string;
+  grant: () => void;
+}
 
-async function withSlot<T>(task: () => T | Promise<T>): Promise<T> {
-  if (active >= MAX_CONCURRENT) {
-    // The finishing request hands its slot straight over (active stays the same), so a request
-    // arriving between the hand-over and the waiter resuming cannot take it too and exceed the cap.
-    await new Promise<void>(resolve => waiting.push(resolve));
+let globalActive = 0;
+const hostActive = new Map<string, number>();
+const hostQueues = new Map<string, SlotWaiter[]>();
+const hostWaitOrder: string[] = [];
+
+function hostKey(url: string): string {
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return '__invalid__';
+  }
+}
+
+function canAcquire(host: string): boolean {
+  return globalActive < MAX_GLOBAL && (hostActive.get(host) ?? 0) < MAX_PER_HOST;
+}
+
+function acquireNow(host: string): void {
+  globalActive++;
+  hostActive.set(host, (hostActive.get(host) ?? 0) + 1);
+}
+
+function enqueueHost(host: string, waiter: SlotWaiter): void {
+  let q = hostQueues.get(host);
+  if (!q) {
+    q = [];
+    hostQueues.set(host, q);
+  }
+  q.push(waiter);
+  if (!hostWaitOrder.includes(host)) hostWaitOrder.push(host);
+}
+
+function releaseSlot(host: string): void {
+  globalActive--;
+  const nextCount = (hostActive.get(host) ?? 1) - 1;
+  if (nextCount <= 0) hostActive.delete(host);
+  else hostActive.set(host, nextCount);
+
+  // Hand freed slots straight over (counts stay updated synchronously) so a request arriving
+  // between the hand-over and the waiter resuming cannot jump ahead and exceed either cap.
+  while (globalActive < MAX_GLOBAL && hostWaitOrder.length > 0) {
+    const idx = hostWaitOrder.findIndex(h => {
+      const q = hostQueues.get(h);
+      return !!q && q.length > 0 && (hostActive.get(h) ?? 0) < MAX_PER_HOST;
+    });
+    if (idx === -1) break;
+    const [nextHost] = hostWaitOrder.splice(idx, 1);
+    const q = hostQueues.get(nextHost)!;
+    const waiter = q.shift()!;
+    if (q.length > 0) hostWaitOrder.push(nextHost);
+    else hostQueues.delete(nextHost);
+    acquireNow(nextHost);
+    waiter.grant();
+  }
+}
+
+async function withSlot<T>(url: string, task: () => T | Promise<T>): Promise<T> {
+  const host = hostKey(url);
+  if (canAcquire(host)) {
+    acquireNow(host);
   } else {
-    active++;
+    await new Promise<void>(resolve => enqueueHost(host, { host, grant: resolve }));
   }
   try {
     return await task();
   } finally {
-    const next = waiting.shift();
-    if (next) next(); else active--;
+    releaseSlot(host);
   }
 }
 
@@ -92,20 +150,34 @@ function isRetryableStatus(status: number): boolean {
   return status === 408 || status === 425 || status === 429 || status >= 500;
 }
 
-function backoffDelay(attempt: number, retryAfter: string | null): number {
-  const seconds = retryAfter ? Number(retryAfter) : NaN;
-  if (isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, BACKOFF_MAX_MS);
+function parseRetryAfterMs(retryAfter: string | null): number | null {
+  if (!retryAfter) return null;
+  const trimmed = retryAfter.trim();
+  if (!trimmed) return null;
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  // Reject bare numeric strings (e.g. "-5") so Date.parse cannot treat them as historical dates.
+  if (/^-?\d+(\.\d+)?$/.test(trimmed)) return null;
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) return Math.max(0, dateMs - Date.now());
+  return null;
+}
+
+function backoffDelay(attempt: number, retryAfter: string | null, status?: number): number {
+  const cap = status === 429 ? RETRY_AFTER_MAX_MS : BACKOFF_MAX_MS;
+  const retryAfterMs = parseRetryAfterMs(retryAfter);
+  if (retryAfterMs !== null) return Math.min(retryAfterMs, cap);
   const exp = Math.min(BACKOFF_BASE_MS * 2 ** attempt, BACKOFF_MAX_MS);
   return exp / 2 + Math.random() * (exp / 2);
 }
 
 /** Rejects after `ms`, aborting `controller` so the connection is released on the web as well. */
-function withDeadline<T>(work: Promise<T>, ms: number, url: string, controller: AbortController | null): Promise<T> {
+function withDeadline<T>(work: Promise<T>, ms: number, url: string, controller: AbortController | null, labelMs = ms): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       // Rejected first, so the caller sees a timeout and not the abort it causes.
-      reject(new Error(`request timed out after ${ms}ms: ${url}`));
+      reject(new Error(`request timed out after ${labelMs}ms: ${url}`));
       controller?.abort();
     }, ms);
   });
@@ -124,19 +196,31 @@ function linkedController(signal?: AbortSignal | null): { controller: AbortContr
 // Aborts the underlying request on the web as well; the native fetch ignores signals. Only the wait
 // for the response is timed: the caller reads the body (request() times that too).
 export function fetchTimed(url: string, init?: RequestInit, ms = DEFAULT_TIMEOUT_MS): Promise<Response> {
-  const { controller } = linkedController(init?.signal);
-  return withDeadline(fetch(url, { ...init, signal: controller?.signal }), ms, url, controller);
+  const { controller, unlink } = linkedController(init?.signal);
+  try {
+    return withDeadline(fetch(url, { ...init, signal: controller?.signal }), ms, url, controller).finally(unlink);
+  } catch (err) {
+    unlink();
+    throw err;
+  }
 }
 
 const hasNoBody = (status: number) => status === 204 || status === 205 || status === 304;
 
 /** One attempt, body included: what it returns can be read without touching the network again. */
 async function fetchWhole(url: string, init: RequestInit | undefined, ms: number): Promise<Response> {
+  const deadline = Date.now() + ms;
   const { controller, unlink } = linkedController(init?.signal);
   try {
-    const res = await withDeadline(fetch(url, { ...init, signal: controller?.signal }), ms, url, controller);
+    const res = await withDeadline(fetch(url, { ...init, signal: controller?.signal }), ms, url, controller, ms);
     if (!res.ok || hasNoBody(res.status)) return res;
-    const body = await withDeadline(res.arrayBuffer(), ms, url, controller);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      Promise.resolve(res.body?.cancel()).catch(() => undefined);
+      controller?.abort();
+      throw new Error(`request timed out after ${ms}ms: ${url}`);
+    }
+    const body = await withDeadline(res.arrayBuffer(), remaining, url, controller, ms);
     return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
   } finally {
     unlink();
@@ -177,9 +261,10 @@ export async function request(url: string, init?: RequestInit, policy: RequestPo
     // A caller that cancelled (screen closed, newer search) gets no further attempts.
     if (signal?.aborted) throw abortError();
     let retryAfter: string | null = null;
+    let lastStatus: number | undefined;
     let failure: unknown;
     try {
-      const res = await withSlot(() => {
+      const res = await withSlot(url, () => {
         // Cancelled while waiting for a slot: do not send it.
         if (signal?.aborted) throw abortError();
         return fetchWhole(url, init, timeoutMs);
@@ -188,6 +273,8 @@ export async function request(url: string, init?: RequestInit, policy: RequestPo
       failure = new HttpError(res.status, url);
       if (!isRetryableStatus(res.status)) throw failure;
       retryAfter = res.headers.get('Retry-After');
+      lastStatus = res.status;
+      Promise.resolve(res.body?.cancel()).catch(() => undefined);
     } catch (err) {
       if (err instanceof HttpError && !isRetryableStatus(err.status)) {
         notifyFailure(url, err, attempt + 1);
@@ -200,7 +287,7 @@ export async function request(url: string, init?: RequestInit, policy: RequestPo
       notifyFailure(url, failure, attempt + 1);
       throw failure;
     }
-    await sleep(backoffDelay(attempt, retryAfter), signal);
+    await sleep(backoffDelay(attempt, retryAfter, lastStatus), signal);
   }
 }
 

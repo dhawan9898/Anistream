@@ -65,7 +65,7 @@ export function arcsFromGroup(details: TmdbGroupDetails, siteEpisodes: number): 
     .filter(g => g.episodes.length > 0);
   const total = groups.reduce((n, g) => n + g.episodes.length, 0);
   if (groups.length < 2 || siteEpisodes < MIN_EPISODES_FOR_ARCS) return [];
-  // Recaps / specials counted differently are fine; a different show or season split is not.
+  // Allow ongoing shows whose TMDB community arc list lags behind siteEpisodes (they get "Latest episodes").
   if (total < siteEpisodes * 0.8 || total > siteEpisodes * 1.25 + 30) return [];
   const name = (g: { name: string }, i: number) => g.name.trim() || `Arc ${i + 1}`;
 
@@ -126,18 +126,47 @@ export function rankArcGroups(groups: TmdbGroupSummary[], siteEpisodes: number):
       || Math.abs(a.episode_count - siteEpisodes) - Math.abs(b.episode_count - siteEpisodes));
 }
 
-/** TMDB's id for the show, matched by name (and its alternative titles) among animated series. */
+const NEGATIVE_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** TMDB's id for the show, sharing `tmdbShow2:${anime.id}` with episodeInfoService. */
 async function findTv(anime: AnimeItem, key: string): Promise<number | null> {
+  const persistKey = `tmdbShow2:${anime.id}`;
+  const saved = await readPersistedJson<number | null>(persistKey);
+  if (saved) {
+    if (typeof saved.value === 'number') return saved.value;
+    if (Date.now() - saved.savedAt < NEGATIVE_TTL_MS) return null;
+  }
+
   const wanted = new Set([anime.title, ...(anime.altTitles ?? [])].map(norm).filter(Boolean));
   const json = await tmdb<TmdbSearchTv>(`/search/tv?query=${encodeURIComponent(anime.title)}`, key);
   const candidates = (json.results ?? []).filter(r => (r.genre_ids ?? []).includes(16));
   const names = (r: { name?: string; original_name?: string }) => [r.name, r.original_name].filter((n): n is string => !!n).map(norm);
   const exact = candidates.find(r => names(r).some(n => wanted.has(n)));
-  if (exact) return exact.id ?? null;
-  // No exact name: only a show whose name contains (or is contained in) one of ours. TMDB's first
-  // animated result used to be taken, so a different show of similar length lent its arc names.
-  const close = candidates.find(r => names(r).some(n => n.length >= 4 && [...wanted].some(w => w.length >= 4 && (w.includes(n) || n.includes(w)))));
-  return close?.id ?? null;
+  if (exact?.id) {
+    writePersistedJson(persistKey, exact.id);
+    return exact.id;
+  }
+  // Tighter prefix/containment guard to avoid cross-matching distinct series with short shared words.
+  const close = candidates.find(r =>
+    names(r).some(n => n.length >= 6 && [...wanted].some(w => w.length >= 6 && (w.startsWith(n + ' ') || n.startsWith(w + ' '))))
+  );
+  if (close?.id) {
+    writePersistedJson(persistKey, close.id);
+    return close.id;
+  }
+  writePersistedJson(persistKey, null);
+  return null;
+}
+
+function fitArcsToEpisodes(arcs: StoryArc[], siteEpisodes: number): StoryArc[] {
+  if (arcs.length < 2) return [];
+  const trimmed = arcs
+    .filter(a => a.name !== 'Latest episodes' && a.start <= siteEpisodes)
+    .map(a => ({ ...a, end: Math.min(a.end, siteEpisodes) }));
+  if (trimmed.length === 0) return [];
+  const covered = trimmed[trimmed.length - 1].end;
+  if (covered < siteEpisodes) trimmed.push({ name: 'Latest episodes', start: covered + 1, end: siteEpisodes });
+  return trimmed.length > 1 ? trimmed : [];
 }
 
 const memory = new Map<string, Promise<StoryArc[]>>();
@@ -146,17 +175,26 @@ const memory = new Map<string, Promise<StoryArc[]>>();
 export function getStoryArcs(anime: AnimeItem, siteEpisodes: number): Promise<StoryArc[]> {
   const key = apiKey();
   if (!key || siteEpisodes < MIN_EPISODES_FOR_ARCS) return Promise.resolve([]);
-  const cacheKey = `arcs3:${anime.id}:${siteEpisodes}`;
-  const hit = memory.get(cacheKey);
-  if (hit) return hit;
+  const cacheKey = `arcs3:${anime.id}`;
+  const memKey = `${cacheKey}:${siteEpisodes}`;
+  const hit = memory.get(memKey);
+  if (hit) {
+    memory.delete(memKey);
+    memory.set(memKey, hit);
+    return hit;
+  }
   const pending = (async () => {
     const saved = await readPersistedJson<StoryArc[]>(cacheKey);
-    if (saved && Date.now() - saved.savedAt < ARC_TTL_MS) return saved.value;
+    if (saved) {
+      const ttl = saved.value.length > 0 ? ARC_TTL_MS : NEGATIVE_TTL_MS;
+      if (Date.now() - saved.savedAt < ttl) {
+        return saved.value.length > 0 ? fitArcsToEpisodes(saved.value, siteEpisodes) : [];
+      }
+    }
     try {
       const tvId = await findTv(anime, key);
       if (!tvId) return [];
       const list = await tmdb<TmdbGroupList>(`/tv/${tvId}/episode_groups`, key);
-      // The best few candidates, in order, until one cuts the site's episodes into arcs.
       let arcs: StoryArc[] = [];
       for (const group of rankArcGroups(list.results ?? [], siteEpisodes).slice(0, 3)) {
         arcs = arcsFromGroup(await tmdb<TmdbGroupDetails>(`/tv/episode_group/${group.id}`, key), siteEpisodes);
@@ -168,8 +206,8 @@ export function getStoryArcs(anime: AnimeItem, siteEpisodes: number): Promise<St
       return []; // offline or TMDB down: ranges for now, try again next time
     }
   })();
-  memory.set(cacheKey, pending);
+  memory.set(memKey, pending);
   trimOldest(memory, 100);
-  pending.then(a => { if (a.length === 0) memory.delete(cacheKey); }).catch(() => memory.delete(cacheKey));
+  pending.then(a => { if (a.length === 0) memory.delete(memKey); }).catch(() => memory.delete(memKey));
   return pending;
 }

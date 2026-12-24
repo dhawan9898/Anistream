@@ -63,6 +63,7 @@ export async function walkSeasons(
   while (queue.length > 0 && found.size < MAX_SEASONS && visited.size < MAX_SEASONS * 2) {
     const { media: current, bridged } = queue.shift()!;
     for (const edge of current.relations?.edges ?? []) {
+      if (found.size >= MAX_SEASONS || visited.size >= MAX_SEASONS * 2) break;
       const node = edge?.node;
       if (!node || !edge?.relationType || !SEASON_LINKS.has(edge.relationType) || visited.has(node.id)) continue;
       const season = isSeasonEntry(node);
@@ -70,8 +71,13 @@ export async function walkSeasons(
       // "Ryusui" special between Stone Wars and New World): walk through one, never list it.
       if (!season && (bridged || !isBridge(node))) continue;
       visited.add(node.id);
-      // The edge only carries a summary of the entry; its own links come with the full record.
-      const full = await fetchMedia(node.id);
+      // Tolerate a single failed relation lookup without discarding seasons already found.
+      let full: SeasonMedia | null = null;
+      try {
+        full = await fetchMedia(node.id);
+      } catch {
+        continue;
+      }
       if (!full) continue;
       if (season && isSeasonEntry(full)) {
         found.set(full.id, full);
@@ -85,6 +91,8 @@ export async function walkSeasons(
   return seasons.length >= 2 ? seasons : [];
 }
 
+const ROMAN_SEASON: Record<string, number> = { ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8, ix: 9, x: 10 };
+
 /**
  * Picker labels for seasons in order, from their titles: "Season 3 Part 2", "Final Season",
  * "Final Season Part 2". Titles that say nothing about it ("BLEACH: Thousand-Year Blood War -
@@ -94,11 +102,20 @@ export function seasonLabels(titles: string[]): string[] {
   let lastNumber = 0;
   const labels = titles.map((raw, i) => {
     const t = raw.toLowerCase();
-    const n = Number(t.match(/\bseason\s*(\d+)/)?.[1] ?? t.match(/\b(\d+)(?:st|nd|rd|th)\s+season/)?.[1] ?? NaN);
+    const romanMatch = t.match(/\b(viii|vii|vi|iv|ix|iii|ii|v|x)\b(?:\s*(?:part|cour)\s*\d+)?\s*$/);
+    const romanNum = romanMatch ? ROMAN_SEASON[romanMatch[1]] : NaN;
+    const n = Number(
+      t.match(/\bseason\s*(\d+)/)?.[1]
+        ?? t.match(/\b(\d+)(?:st|nd|rd|th)\s+season/)?.[1]
+        ?? (Number.isNaN(romanNum) ? NaN : romanNum)
+    );
     const part = t.match(/\b(?:part|cour)\s*(\d+)/)?.[1];
     const final = /\bfinal season\b|\bthe final\b/.test(t);
     const partText = part ? ` Part ${part}` : '';
-    if (final) return `Final Season${partText}`;
+    if (final) {
+      if (lastNumber === 0) lastNumber = i + 1;
+      return `Final Season${partText}`;
+    }
     if (!Number.isNaN(n)) {
       lastNumber = n;
       return `Season ${n}${partText}`;
