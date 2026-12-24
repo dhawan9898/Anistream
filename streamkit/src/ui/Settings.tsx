@@ -57,10 +57,13 @@ export interface SettingsRowProps {
 /** One line of a card. With onClick it is a button; without, plain information. */
 export const SettingsRow: React.FC<SettingsRowProps> = ({ icon, title, hint, trailing, onClick, danger, disabled, first }) => {
   const clickable = !!onClick && !disabled;
+  // A row that ends in a Switch is the switch: one focus target that says on or off.
+  const on = React.isValidElement(trailing) && trailing.type === Switch ? (trailing.props as { on: boolean }).on : undefined;
   return (
     <div
       className={clickable ? 'interactive' : undefined}
-      role={clickable ? 'button' : undefined}
+      role={clickable ? (on === undefined ? 'button' : 'switch') : undefined}
+      aria-checked={clickable ? on : undefined}
       tabIndex={clickable ? 0 : undefined}
       onClick={clickable ? onClick : undefined}
       onKeyDown={clickable ? e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick!(); } } : undefined}
@@ -84,7 +87,7 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({ icon, title, hint, tra
 
 /** The on/off switch shown at the end of a toggle row. */
 export const Switch: React.FC<{ on: boolean; label: string }> = ({ on, label }) => (
-  <div role="switch" aria-checked={on} aria-label={label} className={`toggle-switch ${on ? 'on' : ''}`} style={{ flexShrink: 0 }}>
+  <div aria-hidden="true" tabIndex={-1} data-label={label} className={`toggle-switch ${on ? 'on' : ''}`} style={{ flexShrink: 0 }}>
     <div className="knob" />
   </div>
 );
@@ -117,6 +120,7 @@ export function ChoiceRow<T extends string>({ title, hint, options, value, onSel
           <button
             key={o.id}
             disabled={disabled}
+            aria-pressed={value === o.id}
             onClick={() => onSelect(o.id)}
             className={`interactive seg-pill ${value === o.id ? 'active' : ''}`}
             style={{ padding: '8px 4px', fontSize: '13px' }}

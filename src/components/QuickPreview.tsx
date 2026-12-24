@@ -111,7 +111,7 @@ const PreviewCard: React.FC<{ anime: AnimeItem; onOpenDetails: (anime: AnimeItem
             onClick={() => { hapticLight(); closePreview(); }}
             aria-label="Close preview"
             className="interactive glass-pill-dark"
-            style={{ position: 'absolute', top: '12px', right: '12px', width: '34px', height: '34px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff' }}
+            style={{ position: 'absolute', top: '12px', right: '12px', width: '44px', height: '44px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff' }}
           >
             <X size={18} />
           </button>
@@ -124,8 +124,8 @@ const PreviewCard: React.FC<{ anime: AnimeItem; onOpenDetails: (anime: AnimeItem
           <div style={{ display: 'flex', gap: '10px', marginBottom: '16px' }}>
             <button
               onClick={() => { hapticMedium(); closePreview(); onOpenDetails(resolved.id === anime.id ? anime : resolved); }}
-              className="interactive"
-              style={{ flex: 1, padding: '12px', borderRadius: 'var(--radius-md)', background: '#ffffff', color: '#000', border: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', fontSize: '14px', fontWeight: 800 }}
+              className="interactive btn-light"
+              style={{ flex: 1, padding: '12px', borderRadius: 'var(--radius-md)', border: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', fontSize: '14px', fontWeight: 800 }}
             >
               <Info size={18} /><span>More Info</span>
             </button>

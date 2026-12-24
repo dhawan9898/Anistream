@@ -115,7 +115,7 @@ export function downloadStatus(rec: QueueRecord, size: (bytes: number) => string
 }
 
 /** The choices for "Storage Limit" in Settings, in GB. */
-export const STORAGE_LIMITS = [{ id: '0', label: 'None' }, { id: '2', label: '2 GB' }, { id: '5', label: '5 GB' }, { id: '10', label: '10 GB' }, { id: '20', label: '20 GB' }] as const;
+export const STORAGE_LIMITS = [{ id: '0', label: 'No limit' }, { id: '2', label: '2 GB' }, { id: '5', label: '5 GB' }, { id: '10', label: '10 GB' }, { id: '20', label: '20 GB' }] as const;
 
 export function createDownloadQueue<R extends QueueRecord>(options: QueueOptions<R>) {
   const { bridge, store } = options;

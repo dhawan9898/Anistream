@@ -17,7 +17,7 @@ import { checkForUpdate, fetchReleaseNotes, installUpdate, type UpdateInfo } fro
 import { PosterFlight } from 'streamkit/ui/PosterFlight.tsx';
 import { QuickPreview } from './components/QuickPreview';
 import { forgetSharedOrigins, returnSharedTransition, startSharedTransition } from 'streamkit/core/sharedTransition.ts';
-import { rememberFocus, restoreFocus } from 'streamkit/core/pageFocus.ts';
+import { focusWhenReady, rememberFocus, restoreFocus, usingKeys } from 'streamkit/core/pageFocus.ts';
 import { handlePlaybackProgress as autoDownloadOnProgress, deleteWatchedDownloads } from './services/autoDownload';
 import { completedEpisodes, findCompletedDownload, findDownload, initDownloads, sourceFromDownload, subscribeDownloads, type DownloadRecord } from './services/downloadService';
 import { episodesOf, nextEpisodeIn, withinMs, withinMsOrLater, type ShowEpisodes } from './services/playerEpisodes';
@@ -152,6 +152,8 @@ export const App: React.FC = () => {
   const sharedOpenKeys = useRef<Set<string>>(new Set());
   const sharedBackKeys = useRef<Set<string>>(new Set());
   const closingTimers = useRef<number[]>([]);
+  // The layer to move focus into, when a remote or keyboard opened it.
+  const focusLayerRef = useRef<string | null>(null);
   useEffect(() => () => closingTimers.current.forEach(t => window.clearTimeout(t)), []);
 
   const updateStack = (next: AnimeItem[]) => {
@@ -183,6 +185,7 @@ export const App: React.FC = () => {
       sharedOpenKeys.current.delete(key);
     }
     rememberFocus(key);
+    focusLayerRef.current = usingKeys() ? key : null;
     setClosing(list => list.filter(c => c.key !== key));
     updateStack([...stack, anime]);
   }, []);
@@ -194,6 +197,7 @@ export const App: React.FC = () => {
     const top = stack[stack.length - 1];
     if (top.id === anime.id) return;
     sharedOpenKeys.current.delete(animeKey(stack.length - 1, anime));
+    focusLayerRef.current = usingKeys() ? animeKey(stack.length - 1, anime) : null;
     updateStack([...stack.slice(0, -1), anime]);
   }, []);
   const popAnime = () => {
@@ -210,6 +214,7 @@ export const App: React.FC = () => {
     hapticLight();
     // Remember what opened the list (not when switching category inside it), for the way back.
     if (!selectedGenreRef.current) rememberFocus('genre');
+    focusLayerRef.current = usingKeys() ? genreKey(genre) : null;
     updateStack([]);
     setClosing([]);
     updateGenre(genre);
@@ -695,6 +700,7 @@ export const App: React.FC = () => {
   useEffect(() => subscribeDownloads(() => refreshPrefetchRef.current()), []);
 
   // Play an episode
+  const playerByKeysRef = useRef(false);
   const handlePlayEpisode = async (
     anime: AnimeItem,
     episode: EpisodeItem,
@@ -709,6 +715,11 @@ export const App: React.FC = () => {
     restoredPlayerRef.current = false;
     rememberPlayer();
     const isNative = Capacitor.isNativePlatform();
+    // Web player: note what to give focus back to, before the screens behind it go inert.
+    if (!isNative && !document.activeElement?.closest('.nf-player')) {
+      rememberFocus('player');
+      playerByKeysRef.current = usingKeys();
+    }
     setStreamLoading(true);
     // Native: open the player right away in its loading state (title +
     // spinner) instead of a blocking overlay here; the stream is handed to
@@ -883,6 +894,7 @@ export const App: React.FC = () => {
   }, [nowPlaying]);
 
   const closeWebPlayer = () => {
+    restoreFocus('player');
     // Also drop any stream still resolving, so it can't reopen the player
     // a moment after the user backed out.
     playRequestRef.current++;
@@ -972,10 +984,21 @@ export const App: React.FC = () => {
   const atHome = currentTab === 'home' && !covered;
   const dockHidden = isPlaying || animeStack.length > 0;
 
+  const topLayer = animeStack.length > 0
+    ? animeKey(animeStack.length - 1, animeStack[animeStack.length - 1])
+    : selectedGenre ? genreKey(selectedGenre) : null;
+  useEffect(() => {
+    if (!topLayer || focusLayerRef.current !== topLayer) return;
+    const root = document.querySelector<HTMLElement>(`[data-layer="${CSS.escape(topLayer)}"]`);
+    if (!root) return;
+    const target = animeStackRef.current.length > 0 ? '.detail-play, [role="alert"] button' : '.tile, [role="alert"] button';
+    return focusWhenReady(root, target, '[aria-label="Back"]', () => { focusLayerRef.current = null; });
+  }, [topLayer]);
+
   const renderOverlays = () => {
     const nodes: React.ReactNode[] = [];
     const push = (key: string, leaving: boolean, node: React.ReactNode, onBack?: () => void) => {
-      nodes.push(<div key={key} className={`overlay${leaving ? ' leaving' : ''}${sharedOpenKeys.current.has(key) ? ' shared-open' : ''}${sharedBackKeys.current.has(key) ? ' shared-back' : ''}`}><ScreenBoundary onBack={onBack}><Suspense fallback={null}>{node}</Suspense></ScreenBoundary></div>);
+      nodes.push(<div key={key} data-layer={key} inert={leaving || isPlaying || key !== topLayer} className={`overlay${leaving ? ' leaving' : ''}${sharedOpenKeys.current.has(key) ? ' shared-open' : ''}${sharedBackKeys.current.has(key) ? ' shared-back' : ''}`}><ScreenBoundary onBack={onBack}><Suspense fallback={null}>{node}</Suspense></ScreenBoundary></div>);
     };
 
     // Genre page (open, or sliding out)
@@ -1026,7 +1049,7 @@ export const App: React.FC = () => {
 
   const tabPane = (tab: Tab, node: React.ReactNode) => (
     mountedTabs[tab] ? (
-      <main key={tab} className="tab-pane" data-active={currentTab === tab} aria-hidden={currentTab !== tab}>
+      <main key={tab} className="tab-pane" data-active={currentTab === tab} aria-hidden={currentTab !== tab} inert={currentTab !== tab || topLayer !== null || isPlaying}>
         <ScreenBoundary><Suspense fallback={null}>{node}</Suspense></ScreenBoundary>
       </main>
     ) : null
@@ -1122,6 +1145,7 @@ export const App: React.FC = () => {
           mode={nowPlaying.mode}
           initialTime={nowPlaying.startTime}
           onBack={closeWebPlayer}
+          focusControls={playerByKeysRef.current}
           onNextEpisode={handleNextEpisode}
           hasNextEpisode={hasNextEpisode}
           episodeList={episodeList}

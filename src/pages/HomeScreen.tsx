@@ -1,3 +1,4 @@
+import { SlowNotice } from 'streamkit/ui/SlowNotice.tsx';
 import React, { useState, useEffect, useRef, useMemo, useSyncExternalStore } from 'react';
 import { ChevronDown, RefreshCw } from 'lucide-react';
 import { getTrendingAnime, refreshBrowsePages, type AnimeItem } from '../providers/aniCliCore';
@@ -358,6 +359,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </div>
       ) : (
         <HeroCarousel items={trending} onSelect={onSelectAnime} paused={paused} />
+      )}
+      {loadingTrending && trending.length === 0 && (
+        <SlowNotice
+          key={trendingAttempt}
+          onRetry={() => { refreshBrowsePages(); retryTrending(); }}
+          style={{ position: 'absolute', top: '38vh', left: 'var(--nav-w, 0px)', right: 0, zIndex: 3 }}
+        />
       )}
 
       {shownHistory.length > 0 && (

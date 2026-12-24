@@ -6,7 +6,7 @@ import React, { useEffect, useRef, useState } from 'react';
 
 // Tablets, TVs and desktop browsers: the bar becomes a rail on the left edge (more room for rows,
 // reachable with a remote's D-pad). <html data-nav="rail"> lets the screens make room for it.
-const RAIL_QUERY = '(min-width: 900px) and (min-aspect-ratio: 4/3)';
+export const RAIL_QUERY = '(min-width: 900px) and (min-aspect-ratio: 4/3)';
 
 function useRail(): boolean {
   const query = () => { try { return !!window.matchMedia?.(RAIL_QUERY).matches; } catch { return false; } };
@@ -86,7 +86,7 @@ export function Dock<T extends string>({ tabs: TABS, currentTab, hidden, hasOver
   const shouldSwitch = (tab: T) => tab !== currentTab || hasOverlay;
 
   return (
-    <div ref={wrapRef} className={`dock-wrap${hidden ? ' hidden' : ''}${rail ? ' rail' : ''}`} style={bottom && !rail ? { bottom } : undefined} aria-hidden={hidden}>
+    <div ref={wrapRef} className={`dock-wrap${hidden ? ' hidden' : ''}${rail ? ' rail' : ''}`} style={bottom && !rail ? { bottom } : undefined} aria-hidden={hidden} inert={hidden}>
       <nav
         ref={dockRef}
         className="glass-dock"

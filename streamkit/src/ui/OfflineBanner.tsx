@@ -26,7 +26,7 @@ export const OfflineBanner: React.FC<{ onOpenDownloads?: () => void; what?: stri
       <WifiOff size={18} color="var(--accent-amber, #f59e0b)" aria-hidden="true" />
       <span style={{ flex: 1, fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)' }}>You're offline. {what}.</span>
       {onOpenDownloads && (
-        <button onClick={onOpenDownloads} className="interactive" style={{ minHeight: '36px', padding: '0 12px', border: 'none', borderRadius: '10px', background: 'var(--accent-primary)', color: '#fff', fontSize: '12px', fontWeight: 700 }}>
+        <button onClick={onOpenDownloads} className="interactive" style={{ minHeight: '44px', padding: '0 12px', border: 'none', borderRadius: '10px', background: 'var(--accent-primary)', color: 'var(--on-accent, #fff)', fontSize: '12px', fontWeight: 700 }}>
           Downloads
         </button>
       )}

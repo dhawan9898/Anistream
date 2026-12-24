@@ -103,7 +103,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
     // The row goes with its button: keep the remote's focus on the neighbouring entry.
     const row = e.currentTarget.closest<HTMLElement>('.media-row');
     const neighbour = (row?.nextElementSibling ?? row?.previousElementSibling) as HTMLElement | null;
-    neighbour?.focus({ preventScroll: true });
+    neighbour?.querySelector<HTMLElement>('.media-row-main')?.focus({ preventScroll: true });
     removeWithUndo({
       key: item.animeId,
       label: item.animeTitle,
@@ -129,7 +129,10 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
               fontWeight: 600,
               display: 'flex',
               alignItems: 'center',
-              gap: '4px'
+              gap: '4px',
+              minWidth: '44px',
+              minHeight: '44px',
+              justifyContent: 'center'
             }}
           >
             <Trash2 size={16} />
@@ -155,6 +158,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
           <button
             onClick={() => { hapticLight(); setActiveTab('history'); }}
             className={`interactive seg-pill ${activeTab === 'history' ? 'active' : ''}`}
+            aria-pressed={activeTab === 'history'}
           >
             <Clock size={16} />
             <span className="seg-label">History</span>
@@ -163,6 +167,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
           <button
             onClick={() => { hapticLight(); setActiveTab('bookmarks'); }}
             className={`interactive seg-pill ${activeTab === 'bookmarks' ? 'active' : ''}`}
+            aria-pressed={activeTab === 'bookmarks'}
           >
             <Bookmark size={16} />
             <span className="seg-label">My List</span>
@@ -171,6 +176,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
           <button
             onClick={() => { hapticLight(); setActiveTab('downloads'); }}
             className={`interactive seg-pill ${activeTab === 'downloads' ? 'active' : ''}`}
+            aria-pressed={activeTab === 'downloads'}
           >
             <Download size={16} />
             <span className="seg-label">Downloads</span>
@@ -182,7 +188,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
       {/* Content */}
       <div style={{ padding: '12px 20px' }}>
         {activeTab === 'downloads' ? (
-          <DownloadsList onPlay={onPlayDownload} />
+          <DownloadsList onPlay={onPlayDownload} onBrowse={onBrowse} />
         ) : loading ? (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '60px 0', gap: '10px', color: 'var(--text-secondary)' }}>
             <Loader2 size={24} className="animate-spin" />
@@ -201,19 +207,21 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
                 const progressPct = Math.min(100, Math.round((item.currentTime / (item.duration || 1)) * 100));
                 const finished = isEpisodeFinished(item);
                 return (
-                  <div
-                    key={`${item.animeId}-${item.episodeId}`}
-                    {...pressable(finished ? `Play the episode after ${item.animeTitle}, episode ${item.episodeNumber}` : `Play ${item.animeTitle}, episode ${item.episodeNumber}`, () => { hapticMedium(); onPlayHistoryItem(item); })}
-                    className="interactive media-row"
-                  >
-                    <div className="media-row-thumb">
-                      <FadeImage src={item.poster} alt="" loading="lazy" />
-                      <span className="play-mark"><Play size={14} fill="currentColor" /></span>
-                      <span className="bar"><i style={{ transform: `scaleX(${progressPct / 100})` }} /></span>
-                    </div>
-                    <div className="media-row-text">
-                      <h3>{item.animeTitle}</h3>
-                      <p className="status">Episode {item.episodeNumber} · {finished ? 'Watched, plays the next one' : `${progressPct}% watched`}</p>
+                  <div key={`${item.animeId}-${item.episodeId}`} className="media-row">
+                    {/* The row and its remove button are siblings, so a remote moves between them. */}
+                    <div
+                      {...pressable(finished ? `Play the episode after ${item.animeTitle}, episode ${item.episodeNumber}` : `Play ${item.animeTitle}, episode ${item.episodeNumber}`, () => { hapticMedium(); onPlayHistoryItem(item); })}
+                      className="interactive media-row-main"
+                    >
+                      <div className="media-row-thumb">
+                        <FadeImage src={item.poster} alt="" loading="lazy" />
+                        <span className="play-mark"><Play size={14} fill="currentColor" /></span>
+                        <span className="bar"><i style={{ transform: `scaleX(${progressPct / 100})` }} /></span>
+                      </div>
+                      <div className="media-row-text">
+                        <h3>{item.animeTitle}</h3>
+                        <p className="status">Episode {item.episodeNumber} · {finished ? 'Watched, plays the next one' : `${progressPct}% watched`}</p>
+                      </div>
                     </div>
 
                     <button

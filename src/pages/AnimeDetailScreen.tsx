@@ -4,6 +4,7 @@ import { CategoryPicker, type CategorySection } from 'streamkit/ui/CategoryPicke
 import { Ambient } from 'streamkit/ui/Ambient.tsx';
 import { FadeImage } from 'streamkit/ui/FadeImage.tsx';
 import { ErrorState } from 'streamkit/ui/ErrorState.tsx';
+import { SlowNotice } from 'streamkit/ui/SlowNotice.tsx';
 import { getEpisodes, type AnimeItem, type EpisodeItem } from '../providers/aniCliCore';
 import {
   toggleBookmark,
@@ -70,6 +71,7 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
   const [episodes, setEpisodes] = useState<EpisodeItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [episodesError, setEpisodesError] = useState<boolean>(false);
+  const [resolveAttempt, setResolveAttempt] = useState(0);
   const [episodesAttempt, setEpisodesAttempt] = useState<number>(0);
   const [isBookmarked, setIsBookmarked] = useState<boolean>(false);
   // null = not picked by the user yet; see autoRange below.
@@ -139,13 +141,21 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
       .catch(err => {
         if (cancelled) return;
         console.warn('[AnimeDetailScreen] resolve failed:', err);
-        setResolveError(`"${anime.title}" isn't available to stream right now.`);
+        setResolveError(navigator.onLine === false
+          ? "You're offline. Connect to the internet and try again."
+          : `"${anime.title}" isn't available to stream right now.`);
         setLoading(false);
         // Its official links still work: they come from AniList, not from the site.
         getAnimeDetails(anime).then(d => { if (!cancelled) setDetails(d); }).catch(() => undefined);
       });
     return () => { cancelled = true; };
-  }, [anime, resolved]);
+  }, [anime, resolved, resolveAttempt]);
+
+  const retryResolve = () => {
+    setResolveError(null);
+    setLoading(true);
+    setResolveAttempt(n => n + 1);
+  };
 
   useEffect(() => {
     if (!resolved) return;
@@ -432,8 +442,8 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
         </div>
 
         {resolveError ? (
-          <div className="glass-panel" style={{ padding: '16px', borderRadius: 'var(--radius-md)', color: 'var(--text-secondary)', fontSize: '13px', marginBottom: '18px' }}>
-            {resolveError}
+          <div className="glass-panel" style={{ borderRadius: 'var(--radius-md)', marginBottom: '18px' }}>
+            <ErrorState compact message={resolveError} onRetry={retryResolve} />
           </div>
         ) : (
           <>
@@ -506,9 +516,10 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
 
         {/* Synopsis */}
         {description && (
-          <p onClick={() => { hapticLight(); setExpanded(e => !e); }} className={`detail-about${expanded ? ' open' : ''}`}>
-            {description}
-          </p>
+          <button type="button" onClick={() => { hapticLight(); setExpanded(e => !e); }} className="detail-about-toggle" aria-expanded={expanded}>
+            {/* tabIndex: a clamped block scrolls, and Chromium would give it its own focus stop. */}
+            <span tabIndex={-1} className={`detail-about${expanded ? ' open' : ''}`}>{description}</span>
+          </button>
         )}
         {genres.length > 0 && (
           <p className="detail-genres">{genres.join(', ')}
@@ -523,6 +534,7 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
                 key={t.id}
                 onClick={() => { hapticLight(); setTab(t.id); }}
                 className={`interactive seg-pill ${active ? 'active' : ''}`}
+                aria-pressed={active}
               >
                 <span>{t.label}</span>
               </button>
@@ -593,7 +605,10 @@ export const AnimeDetailScreen: React.FC<AnimeDetailScreenProps> = ({
             {episodesError && !loading ? (
               <ErrorState compact message="Couldn't load the episode list." onRetry={retryEpisodes} />
             ) : loading ? (
-              <EpisodeSkeleton />
+              <>
+                <SlowNotice key={`${resolveAttempt}-${episodesAttempt}`} onRetry={resolved ? retryEpisodes : retryResolve} />
+                <EpisodeSkeleton />
+              </>
             ) : (
               <div className="tab-panel" style={{ display: 'flex', flexDirection: 'column' }}>
                 {/* Download the whole season (or the range shown), one episode after another. */}

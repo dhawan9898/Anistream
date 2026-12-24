@@ -1,12 +1,13 @@
 // SearchScreen.tsx - Apple-style Spotlight search with quick topic chips,
 // fluid squircle rows, and rapid live results.
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Search as SearchIcon, X, Loader2, ArrowLeft } from 'lucide-react';
+import { Search as SearchIcon, X, Loader2, ArrowLeft, SearchX } from 'lucide-react';
 import { SearchChips } from 'streamkit/ui/SearchChips.tsx';
 import { addRecentSearch, clearRecentSearches, getRecentSearches } from 'streamkit/core/recentSearches.ts';
 import { getTrendingAnime, searchAnimeLive, type AnimeItem } from '../providers/aniCliCore';
 import { FadeImage } from 'streamkit/ui/FadeImage.tsx';
 import { ErrorState } from 'streamkit/ui/ErrorState.tsx';
+import { EmptyState } from 'streamkit/ui/EmptyState.tsx';
 import { PosterCard } from '../components/PosterCard';
 import { hapticLight, hapticSelection } from '../services/hapticsService';
 
@@ -207,22 +208,14 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
           </div>
         </div>
       ) : searchError ? (
-        <div style={{ textAlign: 'center', padding: '60px 20px', color: 'var(--text-secondary)' }}>
-          <p style={{ fontSize: '16px', fontWeight: 700, marginBottom: '6px', color: 'var(--text-primary)' }}>Couldn't reach the server</p>
-          <p style={{ fontSize: '13px', marginBottom: '18px' }}>Check your network connection and retry.</p>
-          <button
-            onClick={() => handleSearch(query)}
-            className="interactive glass-pill"
-            style={{ padding: '10px 24px', borderRadius: 'var(--radius-pill)', fontSize: '13px', fontWeight: 700, background: 'var(--accent-primary)', color: '#fff', border: 'none' }}
-          >
-            Retry Search
-          </button>
-        </div>
+        <ErrorState message="Couldn't reach the server. Check your network connection." onRetry={() => handleSearch(query)} />
       ) : results.length === 0 ? (
-        <div style={{ textAlign: 'center', padding: '60px 28px', color: 'var(--text-secondary)' }}>
-          <p style={{ fontSize: '16px', fontWeight: 700, marginBottom: '6px', color: 'var(--text-primary)' }}>No results for "{query}"</p>
-          <p style={{ fontSize: '13px' }}>Try searching with a broader title or character name.</p>
-        </div>
+        <EmptyState
+          icon={<SearchX size={40} color="var(--accent-primary)" />}
+          title={`No results for "${query}"`}
+          text="Try searching with a broader title or character name."
+          action={{ label: 'Clear search', onClick: () => handleSearch('') }}
+        />
       ) : (
         <div style={{ padding: '16px 20px 0 20px' }}>
           <h2 className="section-title">
