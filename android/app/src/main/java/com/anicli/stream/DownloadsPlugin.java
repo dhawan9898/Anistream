@@ -149,7 +149,7 @@ public class DownloadsPlugin extends Plugin {
             String lower = url.toLowerCase(java.util.Locale.US);
             if (lower.contains(".mpd"))
                 item.setMimeType(MimeTypes.APPLICATION_MPD);
-            else if (!lower.contains(".mp4"))
+            else if (!lower.contains(".mp4") && !lower.contains(".mkv") && !lower.contains(".webm"))
                 item.setMimeType(MimeTypes.APPLICATION_M3U8);
             // Highest rendition up to the chosen height (the helper prefers
             // the best bitrate within the limit).
