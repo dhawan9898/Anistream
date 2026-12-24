@@ -26,13 +26,18 @@ concurrency:
   group: build-apk-${{ github.ref }}
   cancel-in-progress: false
 
+# Only the publish job may write to the repository: the build runs npm and Gradle code.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     name: Build Android APK
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      release: ${{ steps.version.outputs.release }}
 
     steps:
       - name: Checkout Source Code
@@ -40,6 +45,7 @@ jobs:
         with:
           # Full history + tags: the next version is derived from existing tags.
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Node.js 24
         uses: actions/setup-node@v7
@@ -139,6 +145,18 @@ jobs:
             echo "::warning title=streamkit drift::streamkit differs from CineStream's copy. Copy the newer one across so both apps get the same fixes."
           fi
 
+      # Without them the build is still good, but has no accounts, sync or error reports.
+      - name: Check account settings
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            MESSAGE="The repository variables SUPABASE_URL and SUPABASE_ANON_KEY are not both set: THIS APK HAS NO SIGN-IN, NO SYNC AND NO ERROR REPORTS. Do not release it to users who have accounts."
+            echo "::warning title=Build without accounts or error reports::${MESSAGE}"
+            echo "> [!WARNING]"$'\n'"> ${MESSAGE}" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       # VITE_TMDB_API_KEY (optional repository secret TMDB_API_KEY, the same key CineStream uses)
       # turns on story arcs in the episode picker; without it the picker shows episode ranges.
       - name: Build Web Production Bundle
@@ -196,46 +214,71 @@ jobs:
           retention-days: 90
           if-no-files-found: warn
 
-      # A manual run republishing an existing tag (e.g. rebuilding v10.4)
-      # replaces that release and its tag, so the tag always points at the
-      # commit this APK was built from. Tag pushes never replace anything.
-      - name: Replace Existing Release (manual runs only)
-        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-        run: gh release delete "$RELEASE_TAG" --cleanup-tag --yes || true
+  # Only for a pushed tag or a manual run with release_tag: this reaches every user at once.
+  publish:
+    name: Publish to everyone
+    needs: build
+    if: needs.build.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: release-to-everyone
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: AniStream-v${{ needs.build.outputs.version }}-APK
+          path: build-output
 
       # Release notes: every commit since the previous release (a push can carry
       # several), newest first, without the co-author trailers.
       - name: Compose release notes
-        if: steps.version.outputs.release == 'true'
         env:
-          TAG: ${{ steps.version.outputs.tag }}
-          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ needs.build.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           PREV=$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+$' | grep -vx "$TAG" | head -1 || true)
           {
-            echo "Android anime streaming app (powered by ani-cli). Download **AniStream-v${VERSION}.apk** below and install it on Android 8.0 or later. It updates earlier versions in place and keeps your history and My List."
+            echo "Android anime streaming app (powered by ani-cli). Download **AniStream-v${VERSION}.apk** below. It updates earlier versions in place and keeps your history and My List. Requires Android 8.0 or later."
             echo
             echo "## What's changed"
             echo
             git log --no-merges --format='### %s%n%n%b' "${PREV:+$PREV..}HEAD" | grep -vE '^(Co-Authored-By|Claude-Session):' | cat -s
           } > release-notes.md
 
+      # Nothing is deleted first: if a step fails, what was published before is still there.
       # Tags created here with GITHUB_TOKEN do not start another workflow run.
-      - name: Create GitHub Release
-        if: steps.version.outputs.release == 'true'
-        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
-        with:
-          files: build-output/AniStream-v${{ steps.version.outputs.version }}.apk
-          tag_name: ${{ steps.version.outputs.tag }}
-          # Without this a new tag is created on the default branch, not on
-          # the commit that was actually built.
-          target_commitish: ${{ github.sha }}
-          name: AniStream ${{ steps.version.outputs.tag }}
-          make_latest: true
-          body_path: release-notes.md
+      - name: Create or update the GitHub Release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+
+          PASSED=$(gh api "repos/${GH_REPO}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&status=success&per_page=1" --jq .total_count)
+          [ "$PASSED" -gt 0 ] || fail "CI has not passed for commit ${GITHUB_SHA::7}. Wait for it (or open a pull request so it runs), then re-run this job."
+
+          PREV=$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')
+          [ -z "$PREV" ] || [ "$(printf '%s\n' "$PREV" "$TAG" | sort -V | tail -1)" = "$TAG" ] || fail "${TAG} is older than ${PREV}, so phones would refuse it."
+
+          APK="build-output/AniStream-v${VERSION}.apk"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            # A manual run rebuilding a released version.
+            gh release upload "$TAG" "$APK" --clobber
+            gh release edit "$TAG" --title "AniStream ${TAG}" --notes-file release-notes.md --draft=false --latest
+          else
+            gh release create "$TAG" "$APK" --target "$GITHUB_SHA" --title "AniStream ${TAG}" --notes-file release-notes.md --latest
+          fi
+          # The tag always points at the commit the APK was built from. A pushed tag already does.
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            gh api --method PATCH "repos/${GH_REPO}/git/refs/tags/${TAG}" -f sha="$GITHUB_SHA" -F force=true > /dev/null
+          fi
