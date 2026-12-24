@@ -57,13 +57,13 @@ export interface SettingsRowProps {
 /** One line of a card. With onClick it is a button; without, plain information. */
 export const SettingsRow: React.FC<SettingsRowProps> = ({ icon, title, hint, trailing, onClick, danger, disabled, first }) => {
   const clickable = !!onClick && !disabled;
-  // A row that ends in a Switch is the switch: one focus target that says on or off.
-  const on = React.isValidElement(trailing) && trailing.type === Switch ? (trailing.props as { on: boolean }).on : undefined;
+  // A row with a switch is the switch: focus lands on the row, so the row says on or off.
+  const on = clickable && React.isValidElement<{ on: boolean }>(trailing) && trailing.type === Switch ? trailing.props.on : undefined;
   return (
     <div
       className={clickable ? 'interactive' : undefined}
       role={clickable ? (on === undefined ? 'button' : 'switch') : undefined}
-      aria-checked={clickable ? on : undefined}
+      aria-checked={on}
       tabIndex={clickable ? 0 : undefined}
       onClick={clickable ? onClick : undefined}
       onKeyDown={clickable ? e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick!(); } } : undefined}
@@ -80,7 +80,7 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({ icon, title, hint, tra
           <p style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px', lineHeight: 1.35 }}>{hint}</p>
         )}
       </div>
-      {trailing}
+      {on === undefined ? trailing : <span aria-hidden="true" style={{ display: 'flex' }}>{trailing}</span>}
     </div>
   );
 };

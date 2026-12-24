@@ -22,7 +22,7 @@ export const OfflineBanner: React.FC<{ onOpenDownloads?: () => void; what?: stri
   const isOnline = useOnline();
   if (isOnline) return null;
   return (
-    <div role="status" className="offline-bar" style={{ position: 'fixed', bottom: 'calc(var(--safe-bottom) + 88px)', left: '12px', right: '12px', zIndex: 120, maxWidth: '460px', margin: '0 auto', display: 'flex', alignItems: 'center', gap: '10px', padding: '8px 8px 8px 14px', borderRadius: 'var(--radius-md)', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', boxShadow: 'var(--shadow-lg)' }}>
+    <div role="status" className="offline-bar" style={{ position: 'fixed', bottom: 'calc(var(--safe-bottom) + 88px)', left: '12px', right: '12px', zIndex: 120, maxWidth: '460px', margin: '0 auto', display: 'flex', alignItems: 'center', gap: '10px', padding: '4px 8px 4px 14px', borderRadius: 'var(--radius-md)', background: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', boxShadow: 'var(--shadow-lg)' }}>
       <WifiOff size={18} color="var(--accent-amber, #f59e0b)" aria-hidden="true" />
       <span style={{ flex: 1, fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)' }}>You're offline. {what}.</span>
       {onOpenDownloads && (

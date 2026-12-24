@@ -16,14 +16,11 @@ public class PlayerRulesTest {
 
     @Test
     public void anotherEpisodeIsToldApartFromTheSameOneAskedAgain() {
-        assertTrue(PlayerRules.isAnotherEpisode(null, null, "4", "Show", "", "3"));
-        assertTrue(PlayerRules.isAnotherEpisode("Other show", null, "3", "Show", "", "3"));
-        assertTrue(PlayerRules.isAnotherEpisode(null, "S2:", "3", "Show", "S1:", "3"));
+        assertTrue(PlayerRules.otherEpisode("", "3", null, "4"));
+        assertTrue(PlayerRules.otherEpisode("S1:", "3", "S2:", "3"));
         // An audio switch or a retry asks for the episode on screen.
-        assertFalse(PlayerRules.isAnotherEpisode("Show", null, "3.0", "Show", "", "3"));
-        assertFalse(PlayerRules.isAnotherEpisode(null, null, null, "Show", "", "3"));
-        // Nothing on screen yet.
-        assertFalse(PlayerRules.isAnotherEpisode("Show", null, "1", null, "", null));
+        assertFalse(PlayerRules.otherEpisode("", "3", null, "3.0"));
+        assertFalse(PlayerRules.otherEpisode("", "3", null, null));
     }
 
     @Test

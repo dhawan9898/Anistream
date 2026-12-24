@@ -17,8 +17,8 @@ test('a finished download plays from a real button; an unfinished one has none',
     record: { id: 'a', state, percent: 10, bytes: 1 } as unknown as QueueRecord, label: 'Episode 4',
     formatBytes: String, onPlay: none, onRetry: none, onPause: none, onResume: none, onDownloadNext: none, onDelete: none
   }));
-  assert.match(row('completed'), /<button[^>]*aria-label="Play Episode 4"/);
-  assert.doesNotMatch(row('paused'), /aria-label="Play Episode 4"/);
+  assert.match(row('completed'), /<button[^>]*aria-label="Play Episode 4[",]/);
+  assert.doesNotMatch(row('paused'), /aria-label="Play Episode 4[",]/);
 });
 
 test('a settings row with a switch is the switch, and choices say which is on', () => {

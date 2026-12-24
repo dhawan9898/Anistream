@@ -8,7 +8,7 @@
 import { useEffect, useRef, type RefObject } from 'react';
 import { noteDialogOpener } from '../core/pageFocus.ts';
 
-const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE = 'button:not([disabled]), [href], iframe, input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export function useDialogFocus<T extends HTMLElement>(open: boolean): RefObject<T | null> {
   const ref = useRef<T | null>(null);

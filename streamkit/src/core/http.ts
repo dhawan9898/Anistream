@@ -32,6 +32,8 @@ export interface RequestPolicy {
   timeoutMs?: number;
   // Extra attempts after the first one, for retryable failures only.
   retries?: number;
+  // The longest a 429's Retry-After is waited for (default a minute). Shorter for what a screen waits on.
+  maxRetryAfterMs?: number;
 }
 
 export interface CachedGetPolicy extends RequestPolicy {
@@ -58,6 +60,7 @@ interface SlotWaiter {
 
 let globalActive = 0;
 const hostActive = new Map<string, number>();
+const hostLimits = new Map<string, number>();
 const hostQueues = new Map<string, SlotWaiter[]>();
 const hostWaitOrder: string[] = [];
 
@@ -69,8 +72,15 @@ function hostKey(url: string): string {
   }
 }
 
+/** How many requests at once a host may get, for an API known to take more than MAX_PER_HOST. */
+export function setHostLimit(host: string, limit: number): void {
+  hostLimits.set(host.toLowerCase(), Math.max(1, limit));
+}
+
+const limitOf = (host: string): number => hostLimits.get(host) ?? MAX_PER_HOST;
+
 function canAcquire(host: string): boolean {
-  return globalActive < MAX_GLOBAL && (hostActive.get(host) ?? 0) < MAX_PER_HOST;
+  return globalActive < MAX_GLOBAL && (hostActive.get(host) ?? 0) < limitOf(host);
 }
 
 function acquireNow(host: string): void {
@@ -99,7 +109,7 @@ function releaseSlot(host: string): void {
   while (globalActive < MAX_GLOBAL && hostWaitOrder.length > 0) {
     const idx = hostWaitOrder.findIndex(h => {
       const q = hostQueues.get(h);
-      return !!q && q.length > 0 && (hostActive.get(h) ?? 0) < MAX_PER_HOST;
+      return !!q && q.length > 0 && (hostActive.get(h) ?? 0) < limitOf(h);
     });
     if (idx === -1) break;
     const [nextHost] = hostWaitOrder.splice(idx, 1);
@@ -163,8 +173,8 @@ function parseRetryAfterMs(retryAfter: string | null): number | null {
   return null;
 }
 
-function backoffDelay(attempt: number, retryAfter: string | null, status?: number): number {
-  const cap = status === 429 ? RETRY_AFTER_MAX_MS : BACKOFF_MAX_MS;
+function backoffDelay(attempt: number, retryAfter: string | null, status?: number, max429Ms = RETRY_AFTER_MAX_MS): number {
+  const cap = status === 429 ? max429Ms : BACKOFF_MAX_MS;
   const retryAfterMs = parseRetryAfterMs(retryAfter);
   if (retryAfterMs !== null) return Math.min(retryAfterMs, cap);
   const exp = Math.min(BACKOFF_BASE_MS * 2 ** attempt, BACKOFF_MAX_MS);
@@ -287,7 +297,7 @@ export async function request(url: string, init?: RequestInit, policy: RequestPo
       notifyFailure(url, failure, attempt + 1);
       throw failure;
     }
-    await sleep(backoffDelay(attempt, retryAfter, lastStatus), signal);
+    await sleep(backoffDelay(attempt, retryAfter, lastStatus, policy.maxRetryAfterMs), signal);
   }
 }
 

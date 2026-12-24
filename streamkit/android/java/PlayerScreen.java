@@ -679,11 +679,11 @@ public abstract class PlayerScreen extends AppCompatActivity {
         if (videoUrl != null && !videoUrl.isEmpty() && handOverTo(intent, videoUrl)) return;
         closeMenus(); // its rows belong to what played before
         // Only the title and episode so far, and they are not the ones on screen.
-        if ((videoUrl == null || videoUrl.isEmpty()) && PlayerRules.isAnotherEpisode(
-                intent.getStringExtra("title"), intent.getStringExtra("seasonPrefix"), intent.getStringExtra("episode"),
-                animeTitle, seasonPrefix, episodeNumber)) {
+        if ((videoUrl == null || videoUrl.isEmpty()) && episodeNumber != null
+                && (!sameOrAbsent(intent.getStringExtra("title"), animeTitle) || PlayerRules.otherEpisode(seasonPrefix,
+                        episodeNumber, intent.getStringExtra("seasonPrefix"), intent.getStringExtra("episode")))) {
             reportProgressNow();
-            closeEpisode();
+            onEpisodeChanged();
         }
         String referer = intent.getStringExtra("referer");
         String subtitlesJson = intent.getStringExtra("subtitles");
@@ -733,8 +733,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
         }
         if (referer == null || referer.isEmpty()) referer = defaultReferer();
         currentServerId = intent.getStringExtra("serverId");
-        handler.removeCallbacks(loadingWatchdog);
-        awaitingStream = false;
+        streamArrived();
 
         // Fresh episode: reset everything that belonged to the previous one.
         hideProblem();
@@ -921,24 +920,14 @@ public abstract class PlayerScreen extends AppCompatActivity {
         updateKeepScreenOn();
     }
 
-    /**
-     * Another episode is on its way, so nothing of the one on screen may carry into it: not its
-     * position, its link, nor a timer that would retry it under the new number. Report progress first.
-     */
-    void closeEpisode() {
-        releasePlayer();
-        playerView.setPlayer(null);
-        updatePipParams(); // nothing plays: going home must not shrink to a window
-        pendingVideoUrl = null;
-        pendingResumeMs = -1;
-        pendingResumeEpisode = null;
-        lastKnownPositionMs = 0;
-    }
-
     // Black screen + spinner + title while JS resolves a stream - replaces
     // the old full-screen "Resolving..." overlay in the app.
     void showLoadingState() {
         cancelHandover();
+        // Nothing still pending for the stream before may restart or replace it now.
+        handler.removeCallbacks(startupWatchdog);
+        handler.removeCallbacks(startupRescue);
+        handler.removeCallbacks(autoRetryRunnable);
         awaitingStream = true;
         // The old stream (if any) stays on screen, paused, until the new one
         // replaces it - a switch of audio or episode must not tear the whole
@@ -964,15 +953,40 @@ public abstract class PlayerScreen extends AppCompatActivity {
         handler.postDelayed(loadingWatchdog, LOADING_WATCHDOG_MS);
     }
 
+    /** A stream is here to be opened: the wait for one is over. */
+    void streamArrived() {
+        handler.removeCallbacks(loadingWatchdog);
+        awaitingStream = false;
+    }
+
+    /** Asks the app to look this episode up again and play() it here. */
+    void reloadFromApp(Runnable unreachable) {
+        if (!ExoPlayerPlugin.notifyReloadRequested(animeTitle, seasonPrefix, episodeNumber, currentMode,
+                Math.max(0L, lastKnownPositionMs))) {
+            unreachable.run();
+        }
+    }
+
+    /**
+     * Another episode was asked for: nothing of the one before may carry into it, not its position, its
+     * link, nor a timer that would retry it under the new number. Report progress first.
+     */
+    void onEpisodeChanged() {
+        releasePlayer();
+        playerView.setPlayer(null);
+        updatePipParams(); // nothing plays: going home must not shrink to a window
+        pendingVideoUrl = null;
+        pendingResumeMs = -1;
+        pendingResumeEpisode = null;
+        lastKnownPositionMs = 0;
+    }
+
     void showLoadingStalled() {
         if (!awaitingStream) return; // a stream did arrive
         nextEpisodeTriggered = false;
-        final String episode = episodeNumber;
-        showProblem("This is taking too long to start.", () -> retryFresh(() -> {
-            // Native lookup failed too: ask the app, as if picked from the list.
-            ExoPlayerPlugin.notifyEpisodeSelected(animeTitle, episode, episode);
-            showLoadingState();
-        }));
+        // If the lookup inside the player fails too, the app looks it up.
+        showProblem("This is taking too long to start.",
+                () -> retryFresh(() -> reloadFromApp(this::finish)));
     }
 
     // Next episode / audio switch / episode pick: JS re-resolves the stream
@@ -989,9 +1003,7 @@ public abstract class PlayerScreen extends AppCompatActivity {
         pendingResumeMs = -1;
         pendingResumeEpisode = null;
         reportProgressNow();
-        if (PlayerRules.isAnotherEpisode(null, newSeason, newEpisodeNumber, animeTitle, seasonPrefix, episodeNumber)) {
-            closeEpisode();
-        }
+        if (PlayerRules.otherEpisode(seasonPrefix, episodeNumber, newSeason, newEpisodeNumber)) onEpisodeChanged();
         if (newEpisodeNumber != null) episodeNumber = newEpisodeNumber;
         if (newMode != null) currentMode = newMode;
         if (newSeason != null) {
@@ -1018,7 +1030,10 @@ public abstract class PlayerScreen extends AppCompatActivity {
     // at the position reached, falling back to the app's lookup.
     void retryFresh(final Runnable fallback) {
         nextEpisodeTriggered = false;
-        final long resumeAt = Math.max(lastKnownPositionMs, player != null ? player.getCurrentPosition() : 0);
+        // While a stream is awaited the player still holds the one before it.
+        final long resumeAt = Math.max(lastKnownPositionMs,
+                player != null && !awaitingStream ? player.getCurrentPosition() : 0);
+        lastKnownPositionMs = resumeAt;
         final String number = episodeNumber;
         final String mode = currentMode;
         hideProblem();
@@ -1040,14 +1055,8 @@ public abstract class PlayerScreen extends AppCompatActivity {
         playerView.setPlayer(null);
         // Try again asks the app for this same title once more (the failed link is forgotten).
         showProblem(message, () -> {
-            final String number = episodeNumber;
-            final String mode = currentMode;
-            final String title = animeTitle;
-            final long resumeAt = Math.max(0L, lastKnownPositionMs);
             showLoadingState();
-            if (!ExoPlayerPlugin.notifyReloadRequested(title, seasonPrefix, number, mode, resumeAt)) {
-                finish(); // the app is not listening any more: nothing to retry with
-            }
+            reloadFromApp(this::finish); // the app not listening: nothing to retry with
         });
     }
 
@@ -2124,12 +2133,14 @@ public abstract class PlayerScreen extends AppCompatActivity {
         // A stream that got going after all would play unseen behind the message.
         if (player != null) player.stop();
         showProblem(offlinePlayback ? "This download can't be played." : "This video can't be played right now.",
-                () -> retryFresh(this::retryPlayback));
+                // Nothing left to switch to: a fresh link from the app; the same one only without it.
+                () -> retryFresh(() -> {
+                    if (offlinePlayback) retryPlayback(); else reloadFromApp(this::retryPlayback);
+                }));
     }
 
     void retryPlayback() {
-        awaitingStream = false;
-        handler.removeCallbacks(loadingWatchdog);
+        streamArrived();
         handler.removeCallbacks(autoRetryRunnable);
         hideProblem();
         long resumeAt = lastKnownPositionMs;
@@ -2381,6 +2392,12 @@ public abstract class PlayerScreen extends AppCompatActivity {
             }
 
             @Override
+            public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
+                // Pausing while buffering changes nothing else that is listened to.
+                updateKeepScreenOn();
+            }
+
+            @Override
             public void onRenderedFirstFrame() {
                 hideLoadingLayer();
             }
@@ -2412,13 +2429,13 @@ public abstract class PlayerScreen extends AppCompatActivity {
                         showControls();
                     }
                 }
-                if (state == Player.STATE_READY) {
+                // While a stream is awaited this is the one before it getting ready: it ends nothing.
+                if (state == Player.STATE_READY && !awaitingStream) {
                     handler.removeCallbacks(startupWatchdog);
                     handler.removeCallbacks(startupRescue);
                     handler.removeCallbacks(loadingWatchdog);
                     // It came back by itself: the backup is not needed.
                     if (handoverIsRescue && handover.active()) cancelHandover();
-                    awaitingStream = false;
                     updateControlParts();
                     // The focus waited on Back while there was nothing else: OK now means pause.
                     if (remote.inUse() && btnBack.isFocused()) btnPlayPause.requestFocus();
@@ -2440,6 +2457,8 @@ public abstract class PlayerScreen extends AppCompatActivity {
             @Override
             public void onPlayerError(androidx.media3.common.PlaybackException error) {
                 Log.e(TAG, "Playback error", error);
+                // The stream being replaced broke: nothing to repair, its successor is on the way.
+                if (awaitingStream) return;
                 if (enhanceEffectsOn && error != null
                         && (error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED
                         || error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED)) {
@@ -2839,7 +2858,8 @@ public abstract class PlayerScreen extends AppCompatActivity {
     }
 
     void reportProgressNow() {
-        if (player == null) return;
+        // While a stream is awaited the player's position is not this episode's.
+        if (player == null || awaitingStream) return;
         long duration = Math.max(player.getDuration(), 0);
         long position = Math.max(player.getCurrentPosition(), 0);
         if (duration <= 0) return;

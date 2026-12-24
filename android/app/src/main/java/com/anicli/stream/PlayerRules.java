@@ -51,6 +51,12 @@ final class PlayerRules {
                lower.contains("/m3u8/");
     }
 
+    /** Whether a request names a different episode than the one on hand. Null: it does not say. */
+    static boolean otherEpisode(String season, String episode, String newSeason, String newEpisode) {
+        if (newSeason != null && !newSeason.equals(season)) return true;
+        return newEpisode != null && !episodeNumbersMatch(newEpisode, episode);
+    }
+
     /** "3" and "3.0" and " 3 " are the same episode. */
     static boolean episodeNumbersMatch(String a, String b) {
         if (a == null || b == null) return false;
@@ -60,18 +66,6 @@ final class PlayerRules {
         } catch (Exception ignored) {
             return false;
         }
-    }
-
-    /**
-     * Whether what is asked for is another episode than the one on screen. A null request value means
-     * "unchanged"; with no episode on screen yet there is nothing to differ from.
-     */
-    static boolean isAnotherEpisode(String newTitle, String newSeason, String newNumber,
-                                    String title, String season, String number) {
-        if (number == null) return false;
-        return (newTitle != null && !newTitle.equals(title))
-                || (newSeason != null && !newSeason.equals(season))
-                || (newNumber != null && !episodeNumbersMatch(newNumber, number));
     }
 
     /** Whether a stream opened now should play: never with sound from a screen the viewer has left. */

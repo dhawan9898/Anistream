@@ -76,6 +76,8 @@ export interface CloudSyncOptions {
 }
 
 const REQUEST_TIMEOUT_MS = 15_000;
+// A whole history or list can take far longer to travel than a sign-in on a slow line.
+const DATA_TIMEOUT_MS = 60_000;
 const DEBOUNCE_MS = 4_000;
 // Re-merges when the app's data changed during a sync, at most this many times (playback keeps saving).
 const MERGE_ATTEMPTS = 3;
@@ -160,13 +162,13 @@ export function createCloudSync(options: CloudSyncOptions) {
     listeners.forEach(l => { try { l(status); } catch { /* a listener must not break sync */ } });
   };
 
-  async function request(path: string, init: { method?: string; body?: unknown; token?: string; headers?: Record<string, string> } = {}): Promise<unknown> {
+  async function request(path: string, init: { method?: string; body?: unknown; token?: string; headers?: Record<string, string>; timeoutMs?: number } = {}): Promise<unknown> {
     const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     // Raced as well as aborted: on Android everything but a GET goes through CapacitorHttp, which
     // ignores the signal and has no time limit of its own.
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => { reject(unavailable('The server took too long to answer')); ctl.abort(); }, REQUEST_TIMEOUT_MS);
+      timer = setTimeout(() => { reject(unavailable('The server took too long to answer')); ctl.abort(); }, init.timeoutMs ?? REQUEST_TIMEOUT_MS);
     });
     const answer = (async () => {
       const res = await doFetch(`${base}${path}`, {
@@ -281,7 +283,7 @@ export function createCloudSync(options: CloudSyncOptions) {
   }
 
   /** A request as the signed-in user. A token the server no longer accepts is renewed once. */
-  async function authed(path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<unknown> {
+  async function authed(path: string, init: { method?: string; body?: unknown; headers?: Record<string, string>; timeoutMs?: number } = {}): Promise<unknown> {
     const bearer = await token();
     if (!bearer) throw new Error('Signed out');
     try {
@@ -366,7 +368,7 @@ export function createCloudSync(options: CloudSyncOptions) {
       if (bases[kind]?.rev === rev) remote[kind] = { data: bases[kind].data, rev }; else moved.push(kind);
     }
     if (moved.length > 0) {
-      const rows = (await authed(`/rest/v1/user_data?${mine}&kind=in.(${moved.map(encodeURIComponent).join(',')})&select=kind,data,updated_at`)) as Array<{ kind: string; data: Json; updated_at: string }> | null;
+      const rows = (await authed(`/rest/v1/user_data?${mine}&kind=in.(${moved.map(encodeURIComponent).join(',')})&select=kind,data,updated_at`, { timeoutMs: DATA_TIMEOUT_MS })) as Array<{ kind: string; data: Json; updated_at: string }> | null;
       for (const row of rows ?? []) remote[row.kind] = { data: row.data, rev: row.updated_at };
     }
 
@@ -423,11 +425,11 @@ export function createCloudSync(options: CloudSyncOptions) {
       try {
         const answer = (row
           ? await authed(`/rest/v1/user_data?${mine}&kind=eq.${encodeURIComponent(kind)}&updated_at=eq.${encodeURIComponent(row.rev)}&select=updated_at`, {
-            method: 'PATCH', headers: { Prefer: 'return=representation' }, body: { data, updated_at: newRevision() }
+            method: 'PATCH', headers: { Prefer: 'return=representation' }, body: { data, updated_at: newRevision() }, timeoutMs: DATA_TIMEOUT_MS
           })
           : await authed('/rest/v1/user_data?on_conflict=user_id,app,kind&select=updated_at', {
             method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
-            body: [{ user_id: userId, app: options.app, kind, data, updated_at: newRevision() }]
+            body: [{ user_id: userId, app: options.app, kind, data, updated_at: newRevision() }], timeoutMs: DATA_TIMEOUT_MS
           })) as Array<{ updated_at: string }> | null;
         const rev = answer?.[0]?.updated_at;
         if (!rev) { conflict = true; continue; }

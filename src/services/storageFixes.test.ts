@@ -62,7 +62,7 @@ test('a failed read of the saved downloads deletes no file, and the next call tr
     quality: async () => 720,
     settingsKey: 'test'
   });
-  await assert.rejects(queue.init());
+  await queue.init(); // reported, not thrown
   assert.deepEqual(removed, []);
   fail = false;
   await queue.init();
