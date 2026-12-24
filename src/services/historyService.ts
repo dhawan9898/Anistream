@@ -191,25 +191,28 @@ async function writeEpisodeLog(list: WatchHistoryItem[]): Promise<void> {
   await library?.logRecords.save(kept).catch(unlessFull);
 }
 
-// Progress ticks are coalesced: while a write is in flight only the newest
-// pending tick is kept, instead of queueing one full rewrite per second.
-let pendingProgress: WatchHistoryItem | null = null;
+// Progress ticks are coalesced: while a write is in flight only the newest pending tick of each
+// episode is kept, instead of queueing one full rewrite per second. Per episode, so that the next
+// one's first tick does not replace the last report of the one before.
+const pendingProgress = new Map<string, WatchHistoryItem>();
 
 export function saveWatchProgress(item: WatchHistoryItem): Promise<void> {
-  const alreadyQueued = pendingProgress !== null;
-  pendingProgress = item;
+  const alreadyQueued = pendingProgress.size > 0;
+  pendingProgress.delete(logKey(item)); // back of the line: it is the newest
+  pendingProgress.set(logKey(item), item);
   if (alreadyQueued) return serialized(async () => undefined); // resolves once the in-flight write has finished
   return serialized(async () => {
-    const latest = pendingProgress;
-    pendingProgress = null;
-    if (!latest) return;
+    const waiting = [...pendingProgress.values()];
+    pendingProgress.clear();
     try {
-      const list = await getWatchHistory();
-      const filtered = list.filter(h => h.animeId !== latest.animeId);
-      filtered.unshift(latest); // Put most recent first
-      await writeHistory(filtered);
-      await recordEpisode(latest);
-      notifyLibraryChanged(false);
+      for (const latest of waiting) {
+        const list = await getWatchHistory();
+        const filtered = list.filter(h => h.animeId !== latest.animeId);
+        filtered.unshift(latest); // Put most recent first
+        await writeHistory(filtered);
+        await recordEpisode(latest);
+      }
+      if (waiting.length) notifyLibraryChanged(false);
     } catch (err) {
       console.error("Failed to save watch history:", err);
     }
@@ -230,16 +233,20 @@ async function readEpisodeLog(): Promise<WatchHistoryItem[]> {
 const LOG_WRITE_INTERVAL_MS = 20_000;
 let lastLogWrite = 0;
 let lastLogKey = '';
+// A report the interval held back: written when the next episode takes over, or it would be lost.
+let heldBack: WatchHistoryItem | null = null;
 
 async function recordEpisode(item: WatchHistoryItem): Promise<void> {
   const key = logKey(item);
   const now = Date.now();
-  if (key === lastLogKey && now - lastLogWrite < LOG_WRITE_INTERVAL_MS) return;
+  if (key === lastLogKey && now - lastLogWrite < LOG_WRITE_INTERVAL_MS) { heldBack = item; return; }
+  const earlier = heldBack && logKey(heldBack) !== key ? heldBack : null;
+  heldBack = null;
   lastLogKey = key;
   lastLogWrite = now;
-  const log = (await readEpisodeLog()).filter(h => logKey(h) !== logKey(item));
-  log.unshift(item);
-  await writeEpisodeLog(log);
+  const added = earlier ? [item, earlier] : [item];
+  const keys = new Set(added.map(logKey));
+  await writeEpisodeLog([...added, ...(await readEpisodeLog()).filter(h => !keys.has(logKey(h)))]);
 }
 
 // All watched episodes for the Library. Entries from before the log existed
@@ -273,8 +280,9 @@ export async function getWatchHistory(): Promise<WatchHistoryItem[]> {
 }
 
 export function clearWatchHistory(): Promise<void> {
-  pendingProgress = null;
+  pendingProgress.clear();
   return serialized(async () => {
+    heldBack = null;
     await openLibrary();
     await writeHistory([]);
     await writeEpisodeLog([]);
@@ -287,6 +295,7 @@ export function clearWatchHistory(): Promise<void> {
 // de-dupes by animeId) without touching the rest of the list.
 export function removeWatchHistoryItem(animeId: string): Promise<WatchHistoryItem[]> {
   return serialized(async () => {
+    if (heldBack?.animeId === animeId) heldBack = null;
     const list = await getWatchHistory();
     const filtered = list.filter(h => h.animeId !== animeId);
     await writeHistory(filtered);
@@ -496,6 +505,26 @@ export function importBackup(jsonStr: string): Promise<boolean> {
   return serialized(() => importBackupNow(jsonStr));
 }
 
+/** Whether anything personal is stored: history, My List or choices per title. */
+export async function hasLibrary(): Promise<boolean> {
+  const { history, bookmarks, titleModes, episodeLog } = await librarySnapshot();
+  return history.length + bookmarks.length + episodeLog.length + Object.keys(titleModes).length > 0;
+}
+
+/** Takes the personal library off this device (for another account). Settings stay. */
+export function clearLibrary(): Promise<void> {
+  pendingProgress.clear();
+  return serialized(async () => {
+    heldBack = null;
+    await openLibrary();
+    await writeHistory([]);
+    await writeEpisodeLog([]);
+    await store(BOOKMARKS_KEY, null);
+    await store(TITLE_MODES_KEY, null);
+    notifyLibraryChanged();
+  });
+}
+
 /**
  * Applies a cloud sync's merged state, unless the library is no longer the one it was merged from
  * (`isCurrent` says no): then nothing is written and the answer is false.
@@ -517,6 +546,9 @@ async function importBackupNow(jsonStr: string, replace = false): Promise<boolea
     if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
     if (data.app && data.app !== 'AniStream') {
       throw new Error(`Invalid backup file: created by ${data.app}`);
+    }
+    if (!replace && ![data.history, data.bookmarks, data.preferences, data.titleModes, data.episodeLog].some(v => v && typeof v === 'object')) {
+      throw new Error('Not an AniStream backup file');
     }
 
     if (Array.isArray(data.history)) {

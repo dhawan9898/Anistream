@@ -3,9 +3,13 @@ import { Capacitor } from '@capacitor/core';
 import { createTextStore, libraryDb } from 'streamkit/core/libraryStore.ts';
 import { createCloudSync } from './cloudSync.ts';
 import { sameCollection, type CollectionSpec } from './cloudMerge.ts';
+import { createSyncWriter } from './syncWrite.ts';
+import { createLibraryStash } from './libraryStash.ts';
+import { Preferences } from '@capacitor/preferences';
 import { ExoPlayerPlugin } from '../plugins/exoPlayerPlugin.ts';
 import {
-  applySyncedState, libraryInDatabase, librarySnapshot, libraryStored, openLibrary, subscribeLibraryChanges,
+  applySyncedState, clearLibrary, exportBackup, hasLibrary, importBackup, libraryInDatabase, librarySnapshot, libraryStored, openLibrary,
+  subscribeLibraryChanges,
   EPISODES_MAX, EPISODES_MAX_OLD, HISTORY_MAX, HISTORY_MAX_OLD
 } from './historyService.ts';
 
@@ -37,6 +41,7 @@ const collections: Record<string, CollectionSpec> = {
 
 const db = libraryDb();
 const texts = createTextStore(db, 'cloud-base:');
+const stashes = createTextStore(db, 'account-stash:');
 
 export const cloud = createCloudSync({
   app: 'anistream',
@@ -63,13 +68,25 @@ export const cloud = createCloudSync({
     if (enhance !== undefined) state.enhance = enhance;
     return state;
   },
-  write: async (state, seen) => {
-    const { enhance, ...rest } = state;
-    const written = await applySyncedState(rest, now => Object.keys(rest).every(kind => sameCollection(collections[kind], now[kind], seen[kind])));
-    if (!written) return false;
-    if (typeof enhance === 'string' && !sameCollection(collections.enhance, enhance, seen.enhance)) await writeEnhance(enhance);
-    return true;
-  }
+  write: createSyncWriter({
+    specs: collections,
+    readEnhance,
+    writeEnhance,
+    apply: (rest, seen) => applySyncedState(rest, now => Object.keys(rest).every(kind => sameCollection(collections[kind], now[kind], seen[kind])))
+  }),
+  switching: createLibraryStash({
+    hasData: hasLibrary,
+    exportData: exportBackup,
+    importData: importBackup,
+    clear: clearLibrary,
+    // In the database where there is one: a long history is too big for preferences.
+    load: async name => (db ? stashes.load(name) : (await Preferences.get({ key: `anistream_stash:${name}` })).value),
+    save: async (name, text) => {
+      if (db) return stashes.save(name, text);
+      const key = `anistream_stash:${name}`;
+      if (text === null) await Preferences.remove({ key }); else await Preferences.set({ key, value: text });
+    }
+  })
 });
 
 let started = false;
