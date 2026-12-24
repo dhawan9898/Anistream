@@ -169,12 +169,14 @@ export async function flush(keepalive = false): Promise<void> {
   flushing = true;
   let sent = false;
   const batch = queue.slice(0, 25);
-  let body = JSON.stringify(batch);
+  // The server takes a bulk insert only when every row has the same keys.
+  const serialize = (rows: Report[]) => JSON.stringify(rows.map(r => ({ ...r, stack: r.stack ?? null, context: r.context ?? null })));
+  let body = serialize(batch);
   let useKeepalive = keepalive;
   if (useKeepalive) {
     while (batch.length > 1 && utf8Bytes(body) > KEEPALIVE_MAX_BYTES) {
       batch.pop();
-      body = JSON.stringify(batch);
+      body = serialize(batch);
     }
     if (utf8Bytes(body) > KEEPALIVE_MAX_BYTES) useKeepalive = false;
   }
@@ -210,7 +212,7 @@ export async function flush(keepalive = false): Promise<void> {
     if (refused(res.status) && batch.length > 1) {
       // One row the server does not accept fails the whole insert: send them one by one.
       for (const row of batch) {
-        const one = await post(JSON.stringify([row]), false);
+        const one = await post(serialize([row]), false);
         if (!one.ok && !refused(one.status)) break;
         drop([row]);
       }

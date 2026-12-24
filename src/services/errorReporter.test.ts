@@ -294,3 +294,12 @@ test('one row the server refuses does not take the rest of the batch with it', a
 test('relative URLs lose their query strings too', () => {
   assert.equal(scrubUrls('GET /api/x?token=S failed'), 'GET /api/x failed');
 });
+
+test('every row of a batch has the same fields, as a bulk insert requires', async () => {
+  const { sent } = setup();
+  reportError('error', 'no stack and no details');
+  reportError('error', new Error('with a stack'), { step: 'x' });
+  await flush();
+  assert.equal(sent[0].length, 2);
+  assert.deepEqual(Object.keys(sent[0][0]).sort(), Object.keys(sent[0][1]).sort());
+});
