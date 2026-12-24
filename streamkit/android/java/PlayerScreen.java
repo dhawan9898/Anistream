@@ -2586,6 +2586,8 @@ public abstract class PlayerScreen extends AppCompatActivity {
         } else if (!path.endsWith(".mp4") && !path.endsWith(".webm") && !path.endsWith(".mkv")) {
             mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8);
         }
+        // Only the saved quality exists offline: without this the player opens another one and fails.
+        if (offlinePlayback) mediaItemBuilder.setStreamKeys(MediaDownloads.get(this).savedParts(videoUrl));
         if (subtitleConfigs != null && !subtitleConfigs.isEmpty()) {
             mediaItemBuilder.setSubtitleConfigurations(subtitleConfigs);
         }
