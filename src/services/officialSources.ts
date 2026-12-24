@@ -48,9 +48,8 @@ export function youTubeSourceOf(address: string): YouTubeSource | null {
 }
 
 const isYouTube = (url: string) => { try { return YOUTUBE_HOSTS.has(new URL(url).hostname); } catch { return false; } };
-
 /** The viewer's country code from navigator.languages/language or India timezone, instead of defaulting regionless 'en' to 'IN'. */
-const deviceRegion = (): string => {
+export const deviceRegion = (): string => {
   const langs = [...(globalThis.navigator?.languages ?? []), globalThis.navigator?.language].filter((l): l is string => !!l);
   for (const l of langs) {
     const m = l.match(/[-_]([A-Za-z]{2})\b/);

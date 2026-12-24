@@ -69,6 +69,31 @@ for (const tab of ['Search', 'Library', 'Settings', 'Home']) {
   });
 }
 
+// Offline, a bar floats over every screen: each control must still be able to scroll clear of it.
+const expectClearOfOfflineBar = async (where, root) => {
+  await page.locator('.offline-bar').waitFor();
+  const covered = await page.evaluate(sel => [...document.querySelectorAll(`${sel} :is(button, a, input, [role="tab"])`)].filter(el => {
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    const own = el.getBoundingClientRect();
+    const bar = document.querySelector('.offline-bar').getBoundingClientRect();
+    if (!own.width || own.bottom <= bar.top || own.top >= bar.bottom) return false;
+    // Still under it where "nearest" left it: scroll on, as a finger would.
+    el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    return el.getBoundingClientRect().bottom > bar.top && el.getBoundingClientRect().top < bar.bottom;
+  }).map(el => (el.getAttribute('aria-label') || el.innerText || el.tagName).slice(0, 40)), root);
+  if (covered.length) throw new Error(`${where}: under the offline bar: ${covered.join(', ')}`);
+};
+await step('offline: the bar covers no control on any tab', async () => {
+  await ctx.setOffline(true);
+  for (const tab of ['Search', 'Library', 'Settings', 'Home']) {
+    await page.getByText(tab, { exact: true }).last().click({ timeout: 8000 });
+    await page.waitForTimeout(700);
+    await expectClearOfOfflineBar(tab, '.tab-pane[data-active="true"]');
+    await page.screenshot({ path: `smoke-shots/offline-${tab.toLowerCase()}.png` });
+  }
+  await ctx.setOffline(false);
+});
+
 console.log(results.join('\n'));
 if (problems.length) console.log('\nProblems:\n' + [...new Set(problems)].map(p => `  - ${p}`).join('\n'));
 await browser.close();

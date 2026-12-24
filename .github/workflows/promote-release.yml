@@ -59,7 +59,7 @@ jobs:
           [ "$(printf '%s\n' "$PREV" "$TAG" | sort -V | tail -1)" = "$TAG" ] || fail "${TAG} is older than ${PREV}, so phones would refuse it."
 
           # Everything since the last release that people got.
-          CHANGES=$(git log --no-merges --format='#### %s%n%n%b' "${PREV}..${SHA}" | grep -vE '^(Co-Authored-By|Claude-Session):' | cat -s || true)
+          CHANGES=$(git log --no-merges --invert-grep --grep='^build(deps)' --format='#### %s%n%n%b' "${PREV}..${SHA}" | grep -vE '^(Co-Authored-By|Claude-Session):' | cat -s || true)
           {
             echo "## AniStream ${TAG}"
             echo

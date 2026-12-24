@@ -49,6 +49,13 @@ export function compareSemver(candidate: string, current: string): number {
   return 0;
 }
 
+/** The release notes say "Requires Android 8.0 or later": true when this phone is older, so Android would refuse the file. */
+export function needsNewerAndroid(notes: string | undefined, userAgent: string): boolean {
+  const needed = /Requires Android (\d+)/i.exec(notes ?? '')?.[1];
+  const own = /Android (\d+)/.exec(userAgent)?.[1];
+  return !!needed && !!own && Number(own) < Number(needed);
+}
+
 /**
  * Queries GitHub releases API for the latest release asset and returns UpdateInfo
  * if a newer release is published with an APK asset.
@@ -78,6 +85,7 @@ export async function checkForUpdate(
   if (compareSemver(version, currentVersion) <= 0) {
     return null; // Already up to date
   }
+  if (needsNewerAndroid(data.body, typeof navigator !== 'undefined' ? navigator.userAgent ?? '' : '')) return null;
 
   // Find APK asset
   const assets: Array<{ name: string; browser_download_url: string; size?: number }> = data.assets || [];

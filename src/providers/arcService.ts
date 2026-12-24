@@ -5,12 +5,11 @@
 // anime (One Piece, Naruto, Bleach, Dragon Ball...). They need a TMDB API key, read at build time
 // from VITE_TMDB_API_KEY; without one, or when TMDB has no arcs for a show or its numbering does not
 // fit the site's, there are simply no arcs and the picker keeps its episode ranges.
-import { request } from 'streamkit/core/http.ts';
 import { readPersistedJson, writePersistedJson } from '../services/persistentCache.ts';
 import type { AnimeItem } from './aniCliCore';
 import { trimOldest } from './boundedCache.ts';
+import { apiKey, norm, tmdb } from './tmdbClient.ts';
 
-const TMDB = 'https://api.themoviedb.org/3';
 const STORY_ARC = 5;
 const ARC_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 // A single season (12-26 episodes) is not split into arcs: TMDB's arc groups for a franchise
@@ -27,27 +26,6 @@ export interface StoryArc {
 interface TmdbSearchTv { results?: { id: number; name?: string; original_name?: string; origin_country?: string[]; genre_ids?: number[] }[] }
 interface TmdbGroupList { results?: TmdbGroupSummary[] }
 interface TmdbGroupDetails { groups?: { name: string; order: number; episodes: { order: number; season_number?: number; episode_number?: number }[] }[] }
-
-const DEFAULT_TMDB_API_KEY = ''; // supplied at build time from the TMDB_API_KEY secret, never committed
-
-function apiKey(): string | undefined {
-  try {
-    const key = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_TMDB_API_KEY;
-    if (key && key.trim()) return key.trim();
-    return DEFAULT_TMDB_API_KEY;
-  } catch {
-    return DEFAULT_TMDB_API_KEY;
-  }
-}
-
-// Lower case, accents folded ("Shippūden" = "Shippuden"), punctuation as spaces.
-const norm = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-
-async function tmdb<T>(path: string, key: string): Promise<T> {
-  const sep = path.includes('?') ? '&' : '?';
-  const res = await request(`${TMDB}${path}${sep}api_key=${encodeURIComponent(key)}`, {}, { timeoutMs: 8000, retries: 1 });
-  return (await res.json()) as T;
-}
 
 /**
  * The arcs of an episode group as episode ranges in the group's order, cut to the episodes the site

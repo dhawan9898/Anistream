@@ -637,6 +637,9 @@
 @keyframes backdropSink { to { transform: translate3d(0, 16%, 0) scale(1.14); } }
 @keyframes barShow { to { opacity: 1; } }
 
+/* Offline bar (OfflineBanner.tsx): extra room, so the end of a screen can scroll clear of it. */
+body:has(.offline-bar) :is(.screen-scroll, .detail-screen)::after { content: ''; display: block; flex: none; height: 72px; }
+
 /* Removed, with a way back. Above the dock. */
 .undo-region { position: absolute; left: var(--nav-w, 0px); right: 0; bottom: calc(96px + var(--safe-bottom)); z-index: 9000; display: flex; justify-content: center; padding: 0 16px; pointer-events: none; }
 .undo-toast { display: flex; align-items: center; gap: 12px; max-width: 420px; min-height: 52px; padding: 4px 6px 4px 18px; border-radius: var(--radius-pill); font-size: 13px; color: var(--text-primary); pointer-events: auto; animation: undoIn 0.25s ease-out; }
@@ -655,3 +658,17 @@
 .hero-dot::before, .hero-dot::after { inset-block-start: 15px; }
 @media (prefers-reduced-motion: reduce) { .undo-toast { animation: none; } }
 :root[data-motion="reduced"] .undo-toast { animation: none; }
+
+/* Library and History tabs hold an icon, a name and a count, and the name is never cut off. The count
+   drops under a name it can't sit beside, icons make way, and with large text on a narrow phone the
+   tabs stack. Measured in em, so it follows the phone's text size. */
+.seg-fit { container-type: inline-size; font-size: 13px; }
+.seg-fit .seg-pill { flex-wrap: wrap; align-content: center; row-gap: 0; padding-inline: 2px; }
+@container (max-width: 28em) {
+  .seg-fit .seg-pill > svg { display: none; }
+}
+@container (max-width: 18em) {
+  .seg-fit .seg-track { flex-direction: column; border-radius: var(--radius-lg); }
+  .seg-fit .seg-track::before { display: none; }
+  .seg-fit .seg-track > .seg-pill.active { background: var(--select-bg) !important; box-shadow: var(--select-shadow) !important; }
+}
