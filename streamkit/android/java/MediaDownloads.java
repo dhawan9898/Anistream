@@ -349,6 +349,14 @@ final class MediaDownloads {
         return out;
     }
 
+    /** Which qualities and audio tracks of this stream were saved; empty for a single file such as an MP4. */
+    java.util.List<androidx.media3.common.StreamKey> savedParts(String url) {
+        for (Download d : all()) {
+            if (d.request.uri.toString().equals(url)) return d.request.streamKeys;
+        }
+        return java.util.Collections.emptyList();
+    }
+
     File subtitleDir() {
         File dir = new File(context.getFilesDir(), "download_subs");
         //noinspection ResultOfMethodCallIgnored
