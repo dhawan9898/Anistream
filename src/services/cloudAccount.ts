@@ -8,7 +8,7 @@ import { createLibraryStash } from './libraryStash.ts';
 import { Preferences } from '@capacitor/preferences';
 import { ExoPlayerPlugin } from '../plugins/exoPlayerPlugin.ts';
 import {
-  applySyncedState, clearLibrary, exportBackup, hasLibrary, importBackup, libraryInDatabase, librarySnapshot, libraryStored, openLibrary,
+  applySyncedState, clearLibrary, exportBackup, hasLibrary, restoreBackup, libraryInDatabase, librarySnapshot, libraryStored, openLibrary,
   subscribeLibraryChanges,
   EPISODES_MAX, EPISODES_MAX_OLD, HISTORY_MAX, HISTORY_MAX_OLD
 } from './historyService.ts';
@@ -77,7 +77,7 @@ export const cloud = createCloudSync({
   switching: createLibraryStash({
     hasData: hasLibrary,
     exportData: exportBackup,
-    importData: importBackup,
+    importData: restoreBackup,
     clear: clearLibrary,
     // In the database where there is one: a long history is too big for preferences.
     load: async name => (db ? stashes.load(name) : (await Preferences.get({ key: `anistream_stash:${name}` })).value),

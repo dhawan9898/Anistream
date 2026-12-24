@@ -505,6 +505,16 @@ export function importBackup(jsonStr: string): Promise<boolean> {
   return serialized(() => importBackupNow(jsonStr));
 }
 
+/** importBackup that fails when any of it could not be kept: for a copy that is deleted afterwards. */
+export function restoreBackup(jsonStr: string): Promise<void> {
+  return serialized(async () => {
+    storeFailed = false;
+    await importBackupNow(jsonStr);
+    if (storeFailed) throw new Error(FULL);
+    await libraryStored();
+  });
+}
+
 /** Whether anything personal is stored: history, My List or choices per title. */
 export async function hasLibrary(): Promise<boolean> {
   const { history, bookmarks, titleModes, episodeLog } = await librarySnapshot();

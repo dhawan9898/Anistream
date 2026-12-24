@@ -683,6 +683,8 @@ export function createCloudSync(options: CloudSyncOptions) {
         await request(`/rest/v1/user_data?user_id=eq.${encodeURIComponent(id)}`, { method: 'DELETE', token: bearer });
       }
       forget();
+      // Nobody can sign in to a removed account again, so what is here must not be held for it.
+      if (accountRemoved) save(OWNER_KEY, null);
       return { accountRemoved };
     } finally {
       closing = false;

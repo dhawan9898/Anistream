@@ -34,7 +34,7 @@ function device() {
         current = body.email;
         return reply({ access_token: 't', refresh_token: 'r', expires_in: 3600, user: { id: current, email: current } });
       }
-      if (url.includes('/logout')) return reply({});
+      if (url.includes('/logout') || url.includes('/rpc/delete_own_account')) return reply({});
       const mine = rows.get(current) ?? [];
       if (init?.method === 'POST') { rows.set(current, [...mine, body[0]]); return reply([body[0]]); }
       if (init?.method === 'PATCH') return reply([{ updated_at: body.updated_at }]);
@@ -73,6 +73,16 @@ test('"add them" merges, and the same account is never asked', async () => {
   await d.cloud.resolveAccountSwitch('add');
   assert.deepEqual(d.library(), [1]);
   assert.equal(d.rows.get('b@x')?.length, 1);
+});
+
+test('after deleting an account, the next one is not asked about its library', async () => {
+  const d = device();
+  d.add(1);
+  await d.cloud.signIn('a@x', 'pw');
+  await d.cloud.deleteAccount('pw');
+  await d.cloud.signIn('b@x', 'pw');
+  assert.equal(d.cloud.getStatus().accountSwitch, undefined);
+  assert.deepEqual(d.library(), [1]);
 });
 
 test('a player setting changed during a sync is not overwritten', async () => {
