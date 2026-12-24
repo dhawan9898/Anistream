@@ -201,3 +201,23 @@ test('a hand-over cut off by closing the app can still be played', async () => {
   assert.equal(next.queue.get('a')?.streamUrl, 'u/a');
   assert.equal(next.queue.get('a')?.state, 'completed');
 });
+
+test('pausing a queued download while resolving aborts its signal without marking it failed', async () => {
+  let seenSignal: AbortSignal | undefined;
+  let rejectResolve: (err: unknown) => void = () => undefined;
+  const { queue } = setup({
+    resolve: (_r, signal) => new Promise((_res, rej) => {
+      seenSignal = signal;
+      rejectResolve = rej;
+    })
+  });
+  const pending = queue.start(record('a'));
+  for (let i = 0; i < 10 && !seenSignal; i++) await new Promise(r => setImmediate(r));
+  assert.ok(seenSignal);
+  assert.equal(seenSignal.aborted, false);
+  await queue.pause('a');
+  assert.equal(seenSignal.aborted, true);
+  rejectResolve(new Error('aborted'));
+  await pending;
+  assert.equal(queue.get('a')?.state, 'paused');
+});

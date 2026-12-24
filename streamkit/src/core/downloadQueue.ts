@@ -85,7 +85,7 @@ export interface QueueOptions<R extends QueueRecord> {
     delete: (id: string) => Promise<unknown>;
   };
   /** Finds the stream to save; throws with a message for the viewer when there is none. */
-  resolve: (record: R) => Promise<ResolvedDownload<R>>;
+  resolve: (record: R, signal?: AbortSignal) => Promise<ResolvedDownload<R>>;
   quality: () => Promise<number>;
   /** localStorage key of this app's download settings (they belong to the device, so they do not sync). */
   settingsKey: string;
@@ -127,6 +127,13 @@ export function createDownloadQueue<R extends QueueRecord>(options: QueueOptions
   let pumping = false;
   const listeners = new Set<() => void>();
   const waiters = new Map<string, { resolve: () => void; reject: (err: unknown) => void }[]>();
+  const resolving = new Map<string, AbortController>();
+  const abortResolve = (id: string) => {
+    const ctl = resolving.get(id);
+    if (!ctl) return;
+    resolving.delete(id);
+    ctl.abort();
+  };
 
   const publish = () => {
     snapshot = [...records.values()].sort((a, b) => b.createdAt - a.createdAt);
@@ -233,11 +240,21 @@ export function createDownloadQueue<R extends QueueRecord>(options: QueueOptions
   async function handOver(id: string): Promise<void> {
     const wanted = records.get(id);
     if (!wanted) return;
+    let ctl: AbortController | undefined;
     try {
       // A saved link is kept from a failed attempt: the part already downloaded is cached under it.
-      const source: ResolvedDownload<R> = wanted.streamUrl
-        ? { url: wanted.streamUrl, referer: wanted.referer, headers: wanted.headers, subtitles: [] }
-        : await options.resolve(wanted);
+      let source: ResolvedDownload<R>;
+      if (wanted.streamUrl) {
+        source = { url: wanted.streamUrl, referer: wanted.referer, headers: wanted.headers, subtitles: [] };
+      } else {
+        ctl = new AbortController();
+        resolving.set(id, ctl);
+        try {
+          source = await options.resolve(wanted, ctl.signal);
+        } finally {
+          if (resolving.get(id) === ctl) resolving.delete(id);
+        }
+      }
       const before = records.get(id);
       // Removed or paused while its stream was being looked up.
       if (!before?.pending || before.state !== 'queued') {
@@ -289,7 +306,7 @@ export function createDownloadQueue<R extends QueueRecord>(options: QueueOptions
       settle(id);
     } catch (err) {
       const current = records.get(id);
-      if (!current) {
+      if (!current || ctl?.signal.aborted) {
         settle(id);
         return;
       }
@@ -439,6 +456,7 @@ export function createDownloadQueue<R extends QueueRecord>(options: QueueOptions
     await init();
     const rec = records.get(id);
     records.delete(id);
+    abortResolve(id);
     publish();
     settle(id);
     await store.delete(id).catch(() => undefined);
@@ -458,6 +476,7 @@ export function createDownloadQueue<R extends QueueRecord>(options: QueueOptions
   async function pause(id: string): Promise<void> {
     const rec = records.get(id);
     if (!rec || rec.state === 'completed' || rec.state === 'failed') return;
+    if (rec.pending) abortResolve(id);
     await save({ ...rec, state: 'paused', reason: undefined });
     if (rec.pending) settle(id);
     else await bridge.pause({ id }).catch(() => undefined);
@@ -487,6 +506,7 @@ export function createDownloadQueue<R extends QueueRecord>(options: QueueOptions
     for (const rec of [...records.values()]) {
       if (!rec.pending) continue;
       if (paused) {
+        abortResolve(rec.id);
         void save({ ...rec, state: 'paused', reason: undefined });
         settle(rec.id);
       } else if (rec.state === 'paused' || rec.state === 'stopped') {

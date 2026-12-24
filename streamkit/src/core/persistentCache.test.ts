@@ -124,3 +124,24 @@ test('prune reads record times without being fooled by the data', () => {
   assert.equal(storage.m.has('c_v2_tricky'), true);
   assert.equal(storage.m.has('c_v2_broken'), false);
 });
+
+test('a blocked IndexedDB open resolves null instead of hanging getAsync', async () => {
+  const prevIdb = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+  Object.defineProperty(globalThis, 'indexedDB', {
+    configurable: true,
+    value: {
+      open: () => {
+        const req: { onblocked?: () => void; onerror?: () => void; onsuccess?: () => void; onupgradeneeded?: () => void } = {};
+        setTimeout(() => req.onblocked?.(), 0);
+        return req;
+      }
+    }
+  });
+  try {
+    const { cache } = make({ idb: { dbName: 'blocked-test', storeName: 's' } });
+    assert.equal(await cache.getAsync('missing'), null);
+  } finally {
+    if (prevIdb) Object.defineProperty(globalThis, 'indexedDB', prevIdb);
+    else delete (globalThis as { indexedDB?: unknown }).indexedDB;
+  }
+});
